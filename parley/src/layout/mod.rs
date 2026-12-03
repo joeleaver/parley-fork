@@ -60,7 +60,7 @@ pub struct Style<B: Brush> {
     ///
     /// RINCH (rinch text memory): boxed, as are strikethroughs. A layout keeps a style per span
     /// and most have neither, but an inline decoration holds a whole brush: unboxed, the two
-    /// made a style three brushes big (a `peniko::Brush` is about 140 bytes).
+    /// made a style three brushes big (a `peniko::Brush` is 168 bytes).
     pub underline: Option<Box<Decoration<B>>>,
     /// Strikethrough decoration.
     pub strikethrough: Option<Box<Decoration<B>>>,
