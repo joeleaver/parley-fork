@@ -277,8 +277,7 @@ fn split_runs_at_strut_boxes(shaped: &mut ShapedText, inline_boxes: &[LayoutInli
         // ligature split.
         let mut at = range.start
             + clusters[range.start as usize..range.end as usize].partition_point(|c| {
-                (characters[c.chars_range().start as usize].text_byte_start as usize)
-                    < inline_box.index
+                (characters[c.chars_start() as usize].text_byte_start as usize) < inline_box.index
             }) as u32;
         while at < range.end
             && (!clusters[at as usize].is_grapheme_start()

@@ -11,17 +11,18 @@ use crate::shape::Whitespace;
 ///
 /// This is a character in the Unicode scalar value sense, i.e., it corresponds to a single `char`
 /// of the source text.
+///
+/// RINCH (rinch text memory): a layout keeps one of these per character for as long as it lives,
+/// so it is eight bytes: the character's [`Whitespace`] class and whether it starts a grapheme are
+/// bits of [`Self::flags`] rather than fields of their own (twelve bytes before).
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Character {
     pub text_byte_start: u32,
     /// Style index for this character.
     pub style_index: u16,
-    /// The whitespace class of this character.
-    pub whitespace: Whitespace,
-    /// Properties of this character.
+    /// Properties of this character, its whitespace class and whether it starts a grapheme
+    /// included.
     pub flags: CharacterFlags,
-    /// Whether this character begins a grapheme cluster.
-    pub grapheme_start: bool,
 }
 
 impl Character {
@@ -34,7 +35,25 @@ impl Character {
     /// Returns if this character is any whitespace.
     #[inline(always)]
     pub fn is_whitespace(self) -> bool {
-        self.whitespace != Whitespace::None
+        self.whitespace() != Whitespace::None
+    }
+
+    /// The whitespace class of this character.
+    #[inline(always)]
+    pub fn whitespace(self) -> Whitespace {
+        self.flags.whitespace()
+    }
+
+    /// Whether this character begins a grapheme cluster.
+    #[inline(always)]
+    pub fn is_grapheme_start(self) -> bool {
+        self.flags.is_grapheme_start()
+    }
+
+    /// Set whether this character begins a grapheme cluster.
+    #[inline(always)]
+    pub fn set_grapheme_start(&mut self, set: bool) {
+        self.flags = self.flags.with_grapheme_start(set);
     }
 }
 
@@ -108,16 +127,7 @@ impl ShapedClusterFlags {
 
     #[inline(always)]
     const fn whitespace(self) -> Whitespace {
-        match (self.0 & Self::WHITESPACE_MASK) >> Self::WHITESPACE_SHIFT {
-            1 => Whitespace::Space,
-            2 => Whitespace::NoBreakSpace,
-            3 => Whitespace::IdeographicSpace,
-            4 => Whitespace::OtherSpaceSeparator,
-            5 => Whitespace::Tab,
-            6 => Whitespace::Newline,
-            7 => Whitespace::ControlWhitespace,
-            _ => Whitespace::None,
-        }
+        Whitespace::from_bits((self.0 & Self::WHITESPACE_MASK) >> Self::WHITESPACE_SHIFT)
     }
 
     #[inline(always)]
@@ -156,12 +166,16 @@ impl ShapedClusterFlags {
 /// [harfbuzz]: https://harfbuzz.github.io/working-with-harfbuzz-clusters.html
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct ShapedCluster {
-    /// The characters of this cluster, as a range into
+    /// The first of this cluster's characters, an index into
     /// [`ShapedText::characters`](crate::ShapedText::characters).
-    //
-    // TODO: this currently stores the full range, but perhaps we could store only the start index.
-    // See <https://github.com/linebender/parley/pull/715#discussion_r3693794119>.
-    pub(crate) chars_range: (u32, u32),
+    ///
+    /// RINCH (rinch text memory): only the start is stored. A [`ShapedText`](crate::ShapedText)'s
+    /// clusters tile its characters in logical order, so a cluster's characters end where the
+    /// next cluster's start (the last cluster's at the end of the characters): see
+    /// [`ShapedText::cluster_chars`](crate::ShapedText::cluster_chars) and
+    /// [`ShapedSlice::cluster_chars`](crate::ShapedSlice::cluster_chars). That keeps this struct
+    /// at 16 bytes (20 with the end), and a layout keeps one a cluster for as long as it lives.
+    pub(crate) chars_start: u32,
 
     /// Style index for this cluster.
     pub style_index: u16,
@@ -196,13 +210,15 @@ impl ShapedCluster {
         self
     }
 
-    /// The characters of this cluster, as a range into [`ShapedText::characters`](crate::ShapedText::characters).
+    /// The first of this cluster's characters, an index into
+    /// [`ShapedText::characters`](crate::ShapedText::characters).
     ///
-    /// This is also the range of character positions in the source text (in the Unicode scalar
-    /// value sense).
+    /// This is also the character position in the source text (in the Unicode scalar value
+    /// sense). Where its characters end is
+    /// [`ShapedText::cluster_chars`](crate::ShapedText::cluster_chars)' answer.
     #[inline(always)]
-    pub fn chars_range(&self) -> Range<u32> {
-        self.chars_range.0..self.chars_range.1
+    pub fn chars_start(&self) -> u32 {
+        self.chars_start
     }
 
     /// The number of glyphs of this cluster.
@@ -242,7 +258,7 @@ impl ShapedCluster {
 
     /// Whether a soft wrap opportunity exists before this cluster's first character.
     ///
-    /// This is [`Character::flags`]' soft-wrap bit of the first character of [`Self::chars_range`],
+    /// This is [`Character::flags`]' soft-wrap bit of the cluster's first character,
     /// cached here so that measuring text does not need to touch the character array.
     #[inline(always)]
     pub fn is_soft_wrap_opportunity_before(self) -> bool {
@@ -265,19 +281,13 @@ impl ShapedCluster {
         self.flags.is_soft_hyphen()
     }
 
-    /// The number of characters in this cluster.
-    #[inline(always)]
-    pub fn char_len(self) -> u32 {
-        self.chars_range.1 - self.chars_range.0
-    }
-
-    /// The number of graphemes this cluster overlaps.
-    pub(crate) fn graphemes_overlapped(&self, characters: &[Character]) -> u32 {
-        let start = self.chars_range().start as usize + 1;
-        let end = self.chars_range().end as usize;
+    /// The number of graphemes the cluster covering `chars` overlaps.
+    pub(crate) fn graphemes_overlapped(characters: &[Character], chars: Range<u32>) -> u32 {
+        let start = chars.start as usize + 1;
+        let end = chars.end as usize;
         let mut graphemes = 1;
         for character in &characters[start..end] {
-            graphemes += u32::from(character.grapheme_start);
+            graphemes += u32::from(character.is_grapheme_start());
         }
         graphemes
     }
@@ -285,22 +295,29 @@ impl ShapedCluster {
 
 /// Properties of a [`Character`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct CharacterFlags(u8);
+pub struct CharacterFlags(u16);
 
 impl CharacterFlags {
     /// Bits 0..2: the UTF-8 length of the source character minus one.
     ///
     /// (Note the UTF-8 length of any character is between 1 and 4 inclusive.)
-    const LEN_UTF8_MASK: u8 = 0b11;
+    const LEN_UTF8_MASK: u16 = 0b11;
     /// Whether the source character is an emoji.
-    const EMOJI: u8 = 1 << 2;
+    const EMOJI: u16 = 1 << 2;
     /// Whether there is a word boundary before the character.
-    const WORD_BOUNDARY: u8 = 1 << 3;
+    const WORD_BOUNDARY: u16 = 1 << 3;
     /// Whether there is a soft wrap opportunity before the character.
-    const SOFT_WRAP_OPPORTUNITY: u8 = 1 << 4;
+    const SOFT_WRAP_OPPORTUNITY: u16 = 1 << 4;
     /// RINCH (rinch #2654): whether the source character is a soft hyphen (U+00AD).
-    const SOFT_HYPHEN: u8 = 1 << 5;
+    const SOFT_HYPHEN: u16 = 1 << 5;
+    /// RINCH (rinch text memory): bits 6..9, the [`Whitespace`] class of the source character.
+    const WHITESPACE_SHIFT: u16 = 6;
+    const WHITESPACE_MASK: u16 = 0b111 << Self::WHITESPACE_SHIFT;
+    /// RINCH (rinch text memory): whether the character begins a grapheme cluster.
+    const GRAPHEME_START: u16 = 1 << 9;
 
+    /// The flags of `source_char`. Its [`Whitespace`] class is [`Whitespace::from_char`]'s, and
+    /// it starts no grapheme until [`Self::with_grapheme_start`] says it does.
     #[inline(always)]
     pub fn new(source_char: char, is_word_boundary: bool, is_soft_wrap_opportunity: bool) -> Self {
         // TODO: Defer to ICU4X properties (see: https://docs.rs/icu/latest/icu/properties/props/struct.Emoji.html).
@@ -309,9 +326,10 @@ impl CharacterFlags {
             clippy::cast_possible_truncation,
             reason = "`len_utf8` is between 1 and 4 inclusive"
         )]
-        let len_utf8 = source_char.len_utf8() as u8;
+        let len_utf8 = source_char.len_utf8() as u16;
         Self(
             (len_utf8 - 1)
+                | ((Whitespace::from_char(source_char) as u16) << Self::WHITESPACE_SHIFT)
                 | if is_emoji { Self::EMOJI } else { 0 }
                 | if is_word_boundary {
                     Self::WORD_BOUNDARY
@@ -335,6 +353,25 @@ impl CharacterFlags {
     #[inline(always)]
     pub fn is_soft_hyphen(self) -> bool {
         self.0 & Self::SOFT_HYPHEN != 0
+    }
+
+    /// The [`Whitespace`] class of the source character.
+    #[inline(always)]
+    pub fn whitespace(self) -> Whitespace {
+        Whitespace::from_bits((self.0 & Self::WHITESPACE_MASK) >> Self::WHITESPACE_SHIFT)
+    }
+
+    /// Whether the character begins a grapheme cluster.
+    #[inline(always)]
+    pub fn is_grapheme_start(self) -> bool {
+        self.0 & Self::GRAPHEME_START != 0
+    }
+
+    /// These flags with the grapheme-start bit set to `set`.
+    #[inline(always)]
+    #[must_use]
+    pub fn with_grapheme_start(self, set: bool) -> Self {
+        Self(self.0 & !Self::GRAPHEME_START | if set { Self::GRAPHEME_START } else { 0 })
     }
 
     /// Whether there is a soft wrap opportunity before this character ([UAX #14][line-breaking]).
@@ -401,15 +438,27 @@ mod tests {
                 );
             }
 
-            let character = Character {
+            let mut character = Character {
                 text_byte_start: 3,
                 style_index: 7,
-                whitespace: Whitespace::from_char(ch),
-                flags: CharacterFlags::new(ch, false, false),
-                grapheme_start: true,
+                flags: CharacterFlags::new(ch, false, false).with_grapheme_start(true),
             };
             assert_eq!(character.text_byte_range(), 3..3 + len, "{ch:?}");
+            assert_eq!(character.whitespace(), Whitespace::from_char(ch), "{ch:?}");
+            assert!(character.is_grapheme_start(), "{ch:?}");
+            character.set_grapheme_start(false);
+            assert!(!character.is_grapheme_start(), "{ch:?}");
+            assert_eq!(character.whitespace(), Whitespace::from_char(ch), "{ch:?}");
+            assert_eq!(character.flags.len_utf8(), len, "{ch:?}");
         }
+    }
+
+    /// RINCH (rinch text memory): a layout keeps a `Character` per character for as long as it
+    /// lives.
+    #[test]
+    fn per_character_records_are_compact() {
+        assert_eq!(size_of::<Character>(), 8);
+        assert_eq!(size_of::<ShapedCluster>(), 16);
     }
 
     #[test]

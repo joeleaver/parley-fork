@@ -119,6 +119,22 @@ pub enum Whitespace {
 }
 
 impl Whitespace {
+    /// The class whose discriminant (see the `#[repr(u8)]` values) is the low three bits of
+    /// `bits`.
+    #[inline(always)]
+    pub(crate) const fn from_bits(bits: u16) -> Self {
+        match bits & 0b111 {
+            1 => Self::Space,
+            2 => Self::NoBreakSpace,
+            3 => Self::IdeographicSpace,
+            4 => Self::OtherSpaceSeparator,
+            5 => Self::Tab,
+            6 => Self::Newline,
+            7 => Self::ControlWhitespace,
+            _ => Self::None,
+        }
+    }
+
     #[inline]
     pub(crate) const fn from_char(c: char) -> Self {
         // See https://www.unicode.org/Public/UCD/latest/ucd/PropList.txt.

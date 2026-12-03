@@ -61,6 +61,38 @@ impl<B: Brush> Layout<B> {
         self.data.scale
     }
 
+    /// RINCH (rinch text memory): the heap bytes this layout holds, capacity included: its
+    /// shaping results ([`ShapedText::heap_bytes`](parley_engine::ShapedText::heap_bytes)), runs,
+    /// styles and their decorations, lines and the rest. Not counted: what a style's brush itself
+    /// points at, and the fonts' data, which the font collection shares.
+    pub fn heap_bytes(&self) -> usize {
+        use core::mem::size_of_val;
+        fn vec<T>(v: &alloc::vec::Vec<T>) -> usize {
+            v.capacity() * size_of::<T>()
+        }
+        let d = &self.data;
+        let decorations: usize = d
+            .styles
+            .iter()
+            .flat_map(|s| [s.underline.as_ref(), s.strikethrough.as_ref()])
+            .flatten()
+            .map(|b| size_of_val(&**b))
+            .sum();
+        d.shaped_text.heap_bytes()
+            + vec(&d.paragraphs)
+            + vec(&d.styles)
+            + decorations
+            + vec(&d.style_metrics)
+            + vec(&d.inline_boxes)
+            + vec(&d.runs)
+            + vec(&d.items)
+            + vec(&d.soft_hyphens)
+            + vec(&d.ligature_lines)
+            + vec(&d.lines)
+            + vec(&d.line_items)
+            + vec(&d.aligned_subtree_offsets)
+    }
+
     /// Returns the style collection for the layout.
     pub fn styles(&self) -> &[Style<B>] {
         &self.data.styles

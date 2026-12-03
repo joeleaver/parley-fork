@@ -455,6 +455,10 @@ fn build_into_layout<B: Brush>(
         &mut layout.data.style_metrics,
     );
 
+    // RINCH (rinch text memory): a layout keeps what shaping built for as long as it lives (to
+    // break its lines again without shaping), so it lets go of the capacity it does not use.
+    layout.data.shrink_shaped_to_fit();
+
     // Move inline boxes into the layout
     layout.data.inline_boxes.clear();
     core::mem::swap(&mut layout.data.inline_boxes, &mut lcx.inline_boxes);

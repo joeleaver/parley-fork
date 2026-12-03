@@ -201,12 +201,46 @@ impl ShapedText {
 
     /// Reserve capacity for at least `additional_chars` more characters.
     ///
-    /// This speculatively reserves capacity for `additional_chars` more clusters and glyphs.
+    /// This also reserves capacity for `additional_chars` more clusters, an upper bound: a cluster
+    /// holds at least one character. It reserves no glyphs: most clusters store their one glyph
+    /// inline ([`ShapedCluster::has_inline_glyph`]), so the glyph array is usually a small
+    /// fraction of the character count, and reserving one per character left it mostly capacity
+    /// (RINCH, rinch text memory: 16 unused bytes a character of Latin text, kept as long as a
+    /// layout lives).
     #[inline]
     pub(crate) fn reserve(&mut self, additional_chars: usize) {
         self.characters.reserve(additional_chars);
         self.shaped_clusters.reserve(additional_chars);
-        self.glyphs.reserve(additional_chars);
+    }
+
+    /// RINCH (rinch text memory): release the capacity this result does not use.
+    ///
+    /// For a result that is kept, such as a layout's, after shaping it: the cluster array is
+    /// reserved for one cluster a character, and the glyph array grows by doubling. A buffer
+    /// reused for shaping again should not call this; it would only grow back.
+    pub fn shrink_to_fit(&mut self) {
+        self.runs.shrink_to_fit();
+        self.characters.shrink_to_fit();
+        self.shaped_clusters.shrink_to_fit();
+        self.glyphs.shrink_to_fit();
+        self.fonts.shrink_to_fit();
+        self.normalized_coords.shrink_to_fit();
+        self.ligature_splits.shrink_to_fit();
+        self.ligature_forms.shrink_to_fit();
+    }
+
+    /// RINCH (rinch text memory): the heap bytes this result holds, capacity included (the font
+    /// instances' own data, shared with the font collection, not counted).
+    pub fn heap_bytes(&self) -> usize {
+        use core::mem::size_of;
+        self.runs.capacity() * size_of::<ShapedRun>()
+            + self.characters.capacity() * size_of::<Character>()
+            + self.shaped_clusters.capacity() * size_of::<ShapedCluster>()
+            + self.glyphs.capacity() * size_of::<Glyph>()
+            + self.fonts.capacity() * size_of::<FontInstance>()
+            + self.normalized_coords.capacity() * size_of::<NormalizedCoord>()
+            + self.ligature_splits.capacity() * size_of::<LigatureSplit>()
+            + self.ligature_forms.capacity() * size_of::<ShapedCluster>()
     }
 
     /// Clear the result while retaining capacity.
@@ -278,6 +312,16 @@ impl ShapedText {
         &self.shaped_clusters
     }
 
+    /// RINCH (rinch text memory): the characters of shaped cluster `cluster`, a range into
+    /// [`Self::characters`]. A cluster stores only where its characters start
+    /// ([`ShapedCluster::chars_start`]); they end where the next cluster's start, as the
+    /// clusters tile the characters in logical order.
+    #[inline(always)]
+    pub fn cluster_chars(&self, cluster: u32) -> Range<u32> {
+        self.shaped_clusters[cluster as usize].chars_start
+            ..super::atom::cluster_chars_end(&self.shaped_clusters, &self.characters, cluster)
+    }
+
     /// The shaped glyphs.
     ///
     /// [`ShapedRun::glyphs_range`] indexes into this.
@@ -342,7 +386,7 @@ impl ShapedText {
             return;
         };
         debug_assert_eq!(
-            slot.chars_range, cluster.chars_range,
+            slot.chars_start, cluster.chars_start,
             "a replacement cluster covers the same characters"
         );
         *slot = cluster;
@@ -428,7 +472,7 @@ impl ShapedText {
             run.shaped_clusters_range.start < cluster && cluster < run.shaped_clusters_range.end,
             "a run splits before one of its clusters other than its first"
         );
-        let first_char = self.shaped_clusters[cluster as usize].chars_range.0;
+        let first_char = self.shaped_clusters[cluster as usize].chars_start;
         let byte = self.characters[first_char as usize].text_byte_start as usize;
         // The first glyph in the glyph array the second half's clusters use, if any.
         let glyph = self.shaped_clusters[cluster as usize..run.shaped_clusters_range.end as usize]
@@ -472,26 +516,22 @@ impl ShapedText {
     /// RINCH (rinch #2381): the clusters of the last run pushed that span a soft wrap
     /// opportunity, with the character offsets the opportunities inside each split it into:
     /// `(cluster, [start, opportunity.., end])`. Empty (no allocation) in the common case.
-    #[expect(clippy::cast_possible_truncation, reason = "Deferred")]
     pub(crate) fn last_run_ligature_pieces(&self) -> Vec<(u32, Vec<u32>)> {
         let mut found = Vec::new();
         let Some(run) = self.runs.last() else {
             return found;
         };
         let range = run.shaped_clusters_range.clone();
-        for (i, cluster) in self.shaped_clusters[range.start as usize..range.end as usize]
-            .iter()
-            .enumerate()
-        {
-            if cluster.char_len() < 2 {
+        for i in 0..range.end - range.start {
+            let chars = self.cluster_chars(range.start + i);
+            if chars.end - chars.start < 2 {
                 continue;
             }
-            let chars = cluster.chars_range();
             // An opportunity inside a grapheme (a cluster split by itemization) is not one a
             // line can end at: the pieces are atoms, which are graphemes.
             let is_inner = |c: &u32| {
                 let ch = &self.characters[*c as usize];
-                ch.grapheme_start && ch.flags.is_soft_wrap_opportunity()
+                ch.is_grapheme_start() && ch.flags.is_soft_wrap_opportunity()
             };
             if !(chars.start + 1..chars.end).any(|c| is_inner(&c)) {
                 continue;
@@ -500,7 +540,7 @@ impl ShapedText {
                 .chain((chars.start + 1..chars.end).filter(is_inner))
                 .collect();
             bounds.push(chars.end);
-            found.push((range.start + i as u32, bounds));
+            found.push((range.start + i, bounds));
         }
         found
     }
@@ -520,12 +560,12 @@ impl ShapedText {
         let piece_flags = |chars_start: u32, glyph_len: u8, inline: bool| {
             let first = &self.characters[chars_start as usize];
             ShapedClusterFlags::new(glyph_len)
-                .with_grapheme_start(first.grapheme_start)
+                .with_grapheme_start(first.is_grapheme_start())
                 .with_safe_to_break_before(false)
                 .with_inline_glyph(inline)
                 .with_first_char(
                     first.flags.is_soft_wrap_opportunity(),
-                    first.whitespace,
+                    first.whitespace(),
                     first.flags.is_soft_hyphen(),
                 )
         };
@@ -540,7 +580,7 @@ impl ShapedText {
             .windows(2)
             .map(|w| {
                 (w[0]..w[1])
-                    .filter(|&c| c == w[0] || self.characters[c as usize].grapheme_start)
+                    .filter(|&c| c == w[0] || self.characters[c as usize].is_grapheme_start())
                     .count() as u32
             })
             .collect();
@@ -560,11 +600,11 @@ impl ShapedText {
         };
         let mut joined = Vec::with_capacity(broken.len());
         for (k, w) in bounds.windows(2).enumerate() {
-            let (start, end) = (w[0], w[1]);
+            let start = w[0];
             let share = original.advance * graphemes[k] as f32 / total as f32;
             joined.push(if k == drawn {
                 ShapedCluster {
-                    chars_range: (start, end),
+                    chars_start: start,
                     style_index: self.characters[start as usize].style_index,
                     glyph_offset,
                     flags: piece_flags(start, glyph_len, false),
@@ -572,7 +612,7 @@ impl ShapedText {
                 }
             } else {
                 ShapedCluster {
-                    chars_range: (start, end),
+                    chars_start: start,
                     style_index: self.characters[start as usize].style_index,
                     // No glyphs: any index in bounds.
                     glyph_offset: 0,
@@ -589,7 +629,7 @@ impl ShapedText {
             let style_index = self.characters[start as usize].style_index;
             let piece = match glyphs.as_slice() {
                 [g] if g.x == 0. && g.y == 0. => ShapedCluster {
-                    chars_range: (start, w[1]),
+                    chars_start: start,
                     style_index,
                     glyph_offset: g.id,
                     flags: piece_flags(start, 1, true),
@@ -600,7 +640,7 @@ impl ShapedText {
                     let glyph_len = glyphs.len().min(usize::from(u8::MAX));
                     self.glyphs.extend_from_slice(&glyphs[..glyph_len]);
                     ShapedCluster {
-                        chars_range: (start, w[1]),
+                        chars_start: start,
                         style_index,
                         glyph_offset,
                         flags: piece_flags(start, glyph_len as u8, false),
@@ -711,19 +751,18 @@ impl ShapedText {
             self.characters.push(Character {
                 text_byte_start: (range.byte_range.start + byte_offset) as u32,
                 style_index: *style_index,
-                whitespace: Whitespace::from_char(ch),
                 flags: CharacterFlags::new(
                     ch,
                     info.is_word_boundary(),
                     info.is_soft_wrap_opportunity(),
-                ),
-                grapheme_start: info.is_grapheme_start(),
+                )
+                .with_grapheme_start(info.is_grapheme_start()),
             });
         }
         // TODO: we force a grapheme break at the start of the run, as itemization could have split
         // a grapheme into two. Ideally, grapheme segmentation should be performed after
         // itemization, at which case this will always be true.
-        self.characters[characters_start].grapheme_start = true;
+        self.characters[characters_start].set_grapheme_start(true);
 
         let glyphs_start = self.glyphs.len();
         if segment.bidi_level.is_ltr() {
@@ -757,6 +796,13 @@ impl ShapedText {
             }
         }
 
+        debug_assert_eq!(
+            self.shaped_clusters
+                .get(shaped_clusters_start)
+                .map(|c| c.chars_start as usize),
+            Some(characters_start),
+            "a run's clusters start at its first character, so that clusters tile the characters"
+        );
         let shaped_clusters_range = shaped_clusters_start as u32..self.shaped_clusters.len() as u32;
         let run_advance = self.shaped_clusters[shaped_clusters_start..]
             .iter()
@@ -841,16 +887,16 @@ fn process_shaped_clusters<'a>(
         advance: f32,
     }
 
-    /// Flush `cluster`, whose characters end at `char_end`, onto `shaped_clusters`.
+    /// Flush `cluster` onto `shaped_clusters`. Its characters end where the next cluster's start
+    /// (or at the end of the characters), so only their start is stored.
     #[expect(clippy::cast_possible_truncation, reason = "Deferred")]
     fn flush(
         cluster: &mut Cluster,
-        char_end: usize,
         characters: &[Character],
         shaped_clusters: &mut Vec<ShapedCluster>,
     ) {
         let first_character = &characters[cluster.characters_start];
-        let is_newline = first_character.whitespace == Whitespace::Newline;
+        let is_newline = first_character.whitespace() == Whitespace::Newline;
         let (glyph_offset, glyph_len, inline_glyph, advance) = if is_newline {
             // Elide glyphs of newlines.
             (cluster.glyphs_start as u32, 0, false, 0.)
@@ -866,16 +912,16 @@ fn process_shaped_clusters<'a>(
         };
 
         shaped_clusters.push(ShapedCluster {
-            chars_range: (cluster.characters_start as u32, char_end as u32),
+            chars_start: cluster.characters_start as u32,
             style_index: first_character.style_index,
             flags: ShapedClusterFlags::new(glyph_len)
-                .with_grapheme_start(first_character.grapheme_start)
+                .with_grapheme_start(first_character.is_grapheme_start())
                 // TODO: fill with actual shaping data (`parley` currently just ignores this)
                 .with_safe_to_break_before(false)
                 .with_inline_glyph(inline_glyph)
                 .with_first_char(
                     first_character.flags.is_soft_wrap_opportunity(),
-                    first_character.whitespace,
+                    first_character.whitespace(),
                     first_character.flags.is_soft_hyphen(),
                 ),
             glyph_offset,
@@ -895,7 +941,7 @@ fn process_shaped_clusters<'a>(
     for (glyph_info, glyph_pos) in glyph_infos.zip(glyph_positions) {
         if glyph_info.cluster != cluster.id {
             let char_end = characters_start + glyph_info.cluster as usize;
-            flush(&mut cluster, char_end, characters, shaped_clusters);
+            flush(&mut cluster, characters, shaped_clusters);
 
             cluster = Cluster {
                 id: glyph_info.cluster,
@@ -928,7 +974,7 @@ fn process_shaped_clusters<'a>(
     }
 
     // Flush the final cluster.
-    flush(&mut cluster, characters.len(), characters, shaped_clusters);
+    flush(&mut cluster, characters, shaped_clusters);
 }
 
 #[cfg(test)]
@@ -1081,7 +1127,10 @@ mod tests {
         let clusters = shaped.run_slice(1).shaped_clusters();
         assert_eq!(clusters.len(), 1);
         assert_eq!(clusters[0].glyph_len(), 0);
-        assert_eq!(clusters[0].chars_range(), 1..2);
+        assert_eq!(
+            shaped.cluster_chars(shaped.runs()[1].shaped_clusters_range.start),
+            1..2
+        );
     }
 
     #[test]
@@ -1102,18 +1151,21 @@ mod tests {
     fn one_grapheme_split_across_items() {
         let shaped = shape_with_font("\u{0600}\u{0623}\u{064F}", NOTO_KUFI_ARABIC);
 
-        let grapheme_starts: Vec<bool> =
-            shaped.characters.iter().map(|c| c.grapheme_start).collect();
+        let grapheme_starts: Vec<bool> = shaped
+            .characters
+            .iter()
+            .map(|c| c.is_grapheme_start())
+            .collect();
         assert_eq!(grapheme_starts, [true, true, false]);
 
-        let clusters: Vec<(u32, u32, bool)> = shaped
-            .shaped_clusters
-            .iter()
-            .map(|c| {
+        let clusters: Vec<(u32, u32, bool)> = (0..u32::try_from(shaped.shaped_clusters.len())
+            .unwrap())
+            .map(|i| {
+                let chars = shaped.cluster_chars(i);
                 (
-                    c.chars_range().start,
-                    c.chars_range().end,
-                    c.is_grapheme_start(),
+                    chars.start,
+                    chars.end,
+                    shaped.shaped_clusters[i as usize].is_grapheme_start(),
                 )
             })
             .collect();
@@ -1125,18 +1177,21 @@ mod tests {
     fn three_graphemes_one_cluster() {
         let shaped = shape_with_font("ffi", ROBOTO);
 
-        let grapheme_starts: Vec<bool> =
-            shaped.characters.iter().map(|c| c.grapheme_start).collect();
+        let grapheme_starts: Vec<bool> = shaped
+            .characters
+            .iter()
+            .map(|c| c.is_grapheme_start())
+            .collect();
         assert_eq!(grapheme_starts, [true, true, true]);
 
-        let clusters: Vec<(u32, u32, bool)> = shaped
-            .shaped_clusters
-            .iter()
-            .map(|c| {
+        let clusters: Vec<(u32, u32, bool)> = (0..u32::try_from(shaped.shaped_clusters.len())
+            .unwrap())
+            .map(|i| {
+                let chars = shaped.cluster_chars(i);
                 (
-                    c.chars_range().start,
-                    c.chars_range().end,
-                    c.is_grapheme_start(),
+                    chars.start,
+                    chars.end,
+                    shaped.shaped_clusters[i as usize].is_grapheme_start(),
                 )
             })
             .collect();
@@ -1151,7 +1206,7 @@ mod tests {
             let index = shaped
                 .shaped_clusters
                 .iter()
-                .position(|cluster| cluster.chars_range().start == 1)
+                .position(|cluster| cluster.chars_start() == 1)
                 .unwrap();
             let newline_cluster = &shaped.shaped_clusters[index];
             assert_eq!(newline_cluster.glyph_len(), 0, "newline glyphs are removed");
@@ -1209,8 +1264,11 @@ mod tests {
             &mut shaped,
         );
 
-        let grapheme_starts: Vec<bool> =
-            shaped.characters.iter().map(|c| c.grapheme_start).collect();
+        let grapheme_starts: Vec<bool> = shaped
+            .characters
+            .iter()
+            .map(|c| c.is_grapheme_start())
+            .collect();
         assert_eq!(grapheme_starts, [true, true]);
 
         // But note that, had we had three regional indicator symbols, like `[R0 R1 R2]` itemized as

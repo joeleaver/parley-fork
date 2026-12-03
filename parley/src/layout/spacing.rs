@@ -180,7 +180,7 @@ impl EffectiveSpacing {
     #[inline(always)]
     pub(crate) fn gaps(self, atom: &Atom<'_>) -> Gaps {
         let first = &atom.characters()[0];
-        let whitespace = first.whitespace;
+        let whitespace = first.whitespace();
         let mut gaps = self.spacing.gaps(whitespace, first.flags.is_soft_hyphen());
 
         if is_word_separator(whitespace)

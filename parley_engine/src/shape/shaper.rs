@@ -148,9 +148,9 @@ impl Shaper {
         shaped_text: &mut ShapedText,
     ) {
         shaped_text.clear();
-        shaped_text.reserve(text.len());
 
         let char_count = analysis.char_info().len();
+        shaped_text.reserve(char_count);
         debug_assert_eq!(
             char_style_indices.len(),
             char_count,
