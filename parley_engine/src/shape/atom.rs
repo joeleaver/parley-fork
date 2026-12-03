@@ -7,6 +7,24 @@ use crate::{Glyph, shape::Whitespace};
 
 use super::data::{Character, ShapedCluster};
 
+/// RINCH (rinch text memory): where the characters of `shaped_clusters[cluster]` end. Clusters
+/// tile the characters in logical order, so that is where the next cluster's start, or the end of
+/// the characters after the last cluster.
+#[inline(always)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "character indices are u32 throughout"
+)]
+pub(crate) fn cluster_chars_end(
+    shaped_clusters: &[ShapedCluster],
+    characters: &[Character],
+    cluster: u32,
+) -> u32 {
+    shaped_clusters
+        .get(cluster as usize + 1)
+        .map_or(characters.len() as u32, ShapedCluster::chars_start)
+}
+
 /// A slice of shaped text.
 ///
 /// Note that character and cluster indices (including those given out by [`Atom`] and [`Grapheme`])
@@ -18,7 +36,7 @@ use super::data::{Character, ShapedCluster};
 pub struct ShapedSlice<'a> {
     /// Characters of shaped text.
     ///
-    /// Most character indices (like [`ShapedCluster::chars_range`]) index into this array.
+    /// Most character indices (like [`ShapedCluster::chars_start`]) index into this array.
     pub(crate) characters: &'a [Character],
 
     pub(crate) shaped_clusters: &'a [ShapedCluster],
@@ -37,13 +55,17 @@ impl<'a> ShapedSlice<'a> {
         if self.clusters.0 == self.clusters.1 {
             0..0
         } else {
-            self.shaped_clusters[self.clusters.0 as usize]
-                .chars_range()
-                .start
-                ..self.shaped_clusters[self.clusters.1 as usize - 1]
-                    .chars_range()
-                    .end
+            self.shaped_clusters[self.clusters.0 as usize].chars_start()
+                ..cluster_chars_end(self.shaped_clusters, self.characters, self.clusters.1 - 1)
         }
+    }
+
+    /// The characters of the shaped cluster at `cluster` (an index into the whole shaped text's
+    /// clusters, as [`Self::clusters`] are), as a range into [`Self::characters`].
+    #[inline(always)]
+    pub fn cluster_chars(&self, cluster: u32) -> Range<u32> {
+        self.shaped_clusters[cluster as usize].chars_start()
+            ..cluster_chars_end(self.shaped_clusters, self.characters, cluster)
     }
 
     /// The [`Character`]s spanned by this shaped slice.
@@ -218,9 +240,9 @@ impl<'a> ShapedSlice<'a> {
             &self.shaped_clusters[self.clusters.0 as usize..self.clusters.1 as usize];
 
         let idx = shaped_clusters
-            .partition_point(|cluster| cluster.chars_range().start <= char_index)
+            .partition_point(|cluster| cluster.chars_start() <= char_index)
             .checked_sub(1)?;
-        if shaped_clusters[idx].chars_range().end <= char_index {
+        if self.cluster_chars(self.clusters.0 + idx as u32).end <= char_index {
             return None;
         }
 
@@ -247,10 +269,11 @@ impl<'a> ShapedSlice<'a> {
 
         let idx = shaped_clusters
             .partition_point(|cluster| {
-                self.characters[cluster.chars_range().start as usize].text_byte_start <= text_byte
+                self.characters[cluster.chars_start() as usize].text_byte_start <= text_byte
             })
             .checked_sub(1)?;
-        let last_character = self.characters[shaped_clusters[idx].chars_range().end as usize - 1];
+        let last_character =
+            self.characters[self.cluster_chars(self.clusters.0 + idx as u32).end as usize - 1];
         if last_character.text_byte_range().end <= text_byte as usize {
             return None;
         }
@@ -326,7 +349,9 @@ impl<'a> ShapedSlice<'a> {
             return 0.0;
         }
         let cluster = &self.shaped_clusters[cluster_idx as usize];
-        cluster.advance / cluster.graphemes_overlapped(self.characters) as f32
+        cluster.advance
+            / ShapedCluster::graphemes_overlapped(self.characters, self.cluster_chars(cluster_idx))
+                as f32
     }
 }
 
@@ -417,10 +442,8 @@ impl<'a> Atoms<'a> {
             slice: self.slice,
             clusters: (idx, end),
             chars: (
-                self.slice.shaped_clusters[idx as usize].chars_range().start,
-                self.slice.shaped_clusters[end as usize - 1]
-                    .chars_range()
-                    .end,
+                self.slice.shaped_clusters[idx as usize].chars_start(),
+                self.slice.cluster_chars(end - 1).end,
             ),
             advance,
         })
@@ -458,12 +481,8 @@ impl<'a> Iterator for Atoms<'a> {
             slice: self.slice,
             clusters: (start, idx),
             chars: (
-                self.slice.shaped_clusters[start as usize]
-                    .chars_range()
-                    .start,
-                self.slice.shaped_clusters[idx as usize - 1]
-                    .chars_range()
-                    .end,
+                self.slice.shaped_clusters[start as usize].chars_start(),
+                self.slice.cluster_chars(idx - 1).end,
             ),
             advance,
         })
@@ -605,26 +624,15 @@ impl<'a> Graphemes<'a> {
         }
         let grapheme_end = self.char_idx;
         let mut idx = grapheme_end - 1;
-        if idx
-            < self.slice.shaped_clusters[self.cluster_idx as usize]
-                .chars_range()
-                .start
-        {
+        if idx < self.slice.shaped_clusters[self.cluster_idx as usize].chars_start() {
             self.cluster_idx -= 1;
             self.partial_advance = self.slice.partial_advance_at(self.cluster_idx);
         }
-        let is_atom_end = grapheme_end
-            == self.slice.shaped_clusters[self.cluster_idx as usize]
-                .chars_range()
-                .end;
+        let is_atom_end = grapheme_end == self.slice.cluster_chars(self.cluster_idx).end;
         let mut advance = self.partial_advance;
-        while idx > char_start && !self.slice.characters[idx as usize].grapheme_start {
+        while idx > char_start && !self.slice.characters[idx as usize].is_grapheme_start() {
             idx -= 1;
-            if idx
-                < self.slice.shaped_clusters[self.cluster_idx as usize]
-                    .chars_range()
-                    .start
-            {
+            if idx < self.slice.shaped_clusters[self.cluster_idx as usize].chars_start() {
                 // The grapheme continues into the preceding cluster.
                 self.cluster_idx -= 1;
                 self.partial_advance = self.slice.partial_advance_at(self.cluster_idx);
@@ -632,10 +640,7 @@ impl<'a> Graphemes<'a> {
             }
         }
         let is_atom_start = idx == char_start
-            || idx
-                == self.slice.shaped_clusters[self.cluster_idx as usize]
-                    .chars_range()
-                    .start;
+            || idx == self.slice.shaped_clusters[self.cluster_idx as usize].chars_start();
         let first_char = self.slice.characters[idx as usize];
         self.char_idx = idx;
         Some(Grapheme {
@@ -643,7 +648,7 @@ impl<'a> Graphemes<'a> {
             advance,
             flags: GraphemeFlags::new(
                 first_char.flags.is_soft_wrap_opportunity(),
-                first_char.whitespace,
+                first_char.whitespace(),
                 is_atom_start,
                 is_atom_end,
             ),
@@ -663,19 +668,13 @@ impl<'a> Iterator for Graphemes<'a> {
             return None;
         }
         let grapheme_start = self.char_idx;
-        let is_atom_start = grapheme_start
-            == self.slice.shaped_clusters[self.cluster_idx as usize]
-                .chars_range()
-                .start;
+        let is_atom_start =
+            grapheme_start == self.slice.shaped_clusters[self.cluster_idx as usize].chars_start();
 
         let mut advance = self.partial_advance;
         let mut idx = grapheme_start + 1;
-        while idx < char_end && !self.slice.characters[idx as usize].grapheme_start {
-            if idx
-                == self.slice.shaped_clusters[self.cluster_idx as usize]
-                    .chars_range()
-                    .end
-            {
+        while idx < char_end && !self.slice.characters[idx as usize].is_grapheme_start() {
+            if idx == self.slice.cluster_chars(self.cluster_idx).end {
                 // The grapheme continues into the next cluster.
                 self.cluster_idx += 1;
                 self.partial_advance = self.slice.partial_advance_at(self.cluster_idx);
@@ -685,17 +684,8 @@ impl<'a> Iterator for Graphemes<'a> {
         }
         // If we stopped exactly on a cluster edge, the next cluster's share
         // belongs to the *next* grapheme: advance the lockstep without taking it.
-        let is_atom_end = idx == char_end
-            || idx
-                == self.slice.shaped_clusters[self.cluster_idx as usize]
-                    .chars_range()
-                    .end;
-        if idx < char_end
-            && idx
-                == self.slice.shaped_clusters[self.cluster_idx as usize]
-                    .chars_range()
-                    .end
-        {
+        let is_atom_end = idx == char_end || idx == self.slice.cluster_chars(self.cluster_idx).end;
+        if idx < char_end && idx == self.slice.cluster_chars(self.cluster_idx).end {
             self.cluster_idx += 1;
             self.partial_advance = self.slice.partial_advance_at(self.cluster_idx);
         }
@@ -706,7 +696,7 @@ impl<'a> Iterator for Graphemes<'a> {
             advance,
             flags: GraphemeFlags::new(
                 first_char.flags.is_soft_wrap_opportunity(),
-                first_char.whitespace,
+                first_char.whitespace(),
                 is_atom_start,
                 is_atom_end,
             ),

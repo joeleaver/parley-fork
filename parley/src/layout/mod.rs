@@ -43,6 +43,8 @@ pub use crate::editing::{Cursor, Selection};
 
 // TODO - Move the following to `style` module and submodules.
 
+use alloc::boxed::Box;
+
 use crate::style::Brush;
 use crate::{LineHeight, OverflowWrap, TextWrapMode, VerticalAlign, WhiteSpaceCollapse};
 
@@ -55,9 +57,13 @@ pub struct Style<B: Brush> {
     /// Brush for drawing glyphs.
     pub brush: B,
     /// Underline decoration.
-    pub underline: Option<Decoration<B>>,
+    ///
+    /// RINCH (rinch text memory): boxed, as are strikethroughs. A layout keeps a style per span
+    /// and most have neither, but an inline decoration holds a whole brush: unboxed, the two
+    /// made a style three brushes big (a `peniko::Brush` is 168 bytes).
+    pub underline: Option<Box<Decoration<B>>>,
     /// Strikethrough decoration.
-    pub strikethrough: Option<Decoration<B>>,
+    pub strikethrough: Option<Box<Decoration<B>>>,
     /// Partially resolved line height, either in in layout units or dependent on metrics
     pub(crate) line_height: LineHeight,
     /// Vertical alignment of this style's span within the line

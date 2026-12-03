@@ -251,12 +251,12 @@ impl<'a, B: Brush> Cluster<'a, B> {
 
     /// Returns `true` if the cluster is a hard line break.
     pub fn is_hard_line_break(&self) -> bool {
-        self.first_character().whitespace == Whitespace::Newline
+        self.first_character().whitespace() == Whitespace::Newline
     }
 
     /// Returns `true` if the cluster is a space or no-break space.
     pub fn is_space_or_nbsp(&self) -> bool {
-        self.first_character().whitespace.is_space_or_nbsp()
+        self.first_character().whitespace().is_space_or_nbsp()
     }
 
     /// Returns `true` if the cluster is an emoji sequence.

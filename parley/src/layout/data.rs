@@ -310,6 +310,18 @@ impl<B: Brush> LayoutData<B> {
         }
     }
 
+    /// RINCH (rinch text memory): release the capacity the shaping results do not use (the
+    /// cluster array is reserved one a character, and the rest grows by doubling). Lines are
+    /// not touched: they are built again by each line break.
+    pub(crate) fn shrink_shaped_to_fit(&mut self) {
+        self.shaped_text.shrink_to_fit();
+        self.runs.shrink_to_fit();
+        self.items.shrink_to_fit();
+        self.soft_hyphens.shrink_to_fit();
+        self.ligature_lines.shrink_to_fit();
+        self.paragraphs.shrink_to_fit();
+    }
+
     pub(crate) fn clear(&mut self) {
         self.scale = 1.;
         self.quantize = true;
@@ -360,8 +372,17 @@ impl<B: Brush> LayoutData<B> {
             };
             let range = shaped_run.shaped_clusters_range.clone();
             let in_run = &clusters[range.start as usize..range.end as usize];
-            let i = in_run.partition_point(|c| c.chars_range().end <= ch);
-            let Some(plain) = in_run.get(i).filter(|c| c.chars_range() == (ch..ch + 1)) else {
+            // The cluster holding `ch`: the last to start at or before it.
+            let Some(i) = in_run
+                .partition_point(|c| c.chars_start() <= ch)
+                .checked_sub(1)
+            else {
+                continue;
+            };
+            let Some(plain) = in_run
+                .get(i)
+                .filter(|_| shaped.cluster_chars(range.start + i as u32) == (ch..ch + 1))
+            else {
                 continue;
             };
             let Some((glyph, advance)) = shaped.hyphen_glyph(run as u32) else {
@@ -898,16 +919,16 @@ impl ContentWidthsMeasurer {
             // cached flags so the common case never touches `characters`.
             let hangs = can_hang
                 && whitespace_hangs(whitespace, style)
-                && (cluster.char_len() == 1
-                    || slice
-                        .characters_in(cluster.chars_range())
-                        .iter()
-                        .all(|character| {
+                && ({
+                    let chars = slice.cluster_chars(first_cluster + i as u32);
+                    chars.end - chars.start == 1
+                        || slice.characters_in(chars).iter().all(|character| {
                             whitespace_hangs(
-                                character.whitespace,
+                                character.whitespace(),
                                 &styles[character.style_index as usize],
                             )
-                        }));
+                        })
+                });
             if hangs {
                 self.running_hanging_whitespace += advance;
                 self.hangs_conditionally =

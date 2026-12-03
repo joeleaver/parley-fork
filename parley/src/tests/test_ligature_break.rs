@@ -82,7 +82,7 @@ fn roboto_ligates_fi() {
     let layout = build("fi", false);
     let clusters = layout.data.shaped_text.shaped_clusters();
     assert_eq!(clusters.len(), 1, "one cluster for the ligature");
-    assert_eq!(clusters[0].chars_range(), 0..2);
+    assert_eq!(layout.data.shaped_text.cluster_chars(0), 0..2);
     assert!(layout.data.shaped_text.ligature_splits().is_empty());
 }
 

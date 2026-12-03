@@ -821,7 +821,10 @@ impl BreakerState {
             && style_index == self.line.soft_hyphen_style
             && atom.characters().iter().all(|c| {
                 c.style_index == style_index
-                    && hangs_after_soft_hyphen(c.whitespace, &data.styles[usize::from(style_index)])
+                    && hangs_after_soft_hyphen(
+                        c.whitespace(),
+                        &data.styles[usize::from(style_index)],
+                    )
             })
         {
             // RINCH (rinch #2654): white space after a soft hyphen keeps it at the line's end.
@@ -1505,7 +1508,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                     for atom in slice.atoms_from(self.state.cluster_idx) {
                         // Retrieve metadata about the atom
                         let first_character = &atom.characters()[0];
-                        let whitespace = first_character.whitespace;
+                        let whitespace = first_character.whitespace();
                         let is_newline = whitespace == Whitespace::Newline;
                         // Whether this atom is a justification opportunity.
                         let is_separator = is_word_separator(whitespace);
@@ -1818,7 +1821,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                         }
 
                         let first_character = &atom.characters()[0];
-                        let whitespace = first_character.whitespace;
+                        let whitespace = first_character.whitespace();
                         let is_newline = whitespace == Whitespace::Newline;
                         let is_separator = is_word_separator(whitespace);
                         let advance = spacing.atom_advance(&atom);
@@ -2200,18 +2203,12 @@ fn commit_line<B: Brush>(
                 // aligned to `Atom`s, i.e., line bounds are always grapheme bounds.
                 let slice = shaped_text.run_slice(item.index as u32);
                 let item_text_range = if cluster_range.is_empty() {
-                    let char_pos = shaped_clusters[cluster_range.start as usize]
-                        .chars_range()
-                        .start;
+                    let char_pos = shaped_clusters[cluster_range.start as usize].chars_start();
                     let text_pos = slice.text_byte_at(char_pos);
                     text_pos..text_pos
                 } else {
-                    let char_range = shaped_clusters[cluster_range.start as usize]
-                        .chars_range()
-                        .start
-                        ..shaped_clusters[cluster_range.end as usize - 1]
-                            .chars_range()
-                            .end;
+                    let char_range = shaped_clusters[cluster_range.start as usize].chars_start()
+                        ..shaped_text.cluster_chars(cluster_range.end - 1).end;
                     slice.text_byte_range(char_range)
                 };
 
@@ -2384,7 +2381,7 @@ fn hanging_whitespace<B: Brush>(
                         effective_spacing,
                         line_item.is_rtl(),
                     );
-                    let whitespace = atom.characters()[0].whitespace;
+                    let whitespace = atom.characters()[0].whitespace();
                     if in_conditional_suffix && whitespace != Whitespace::Newline {
                         // The atom hangs from its logical end, so use the last cluster's style to
                         // decide whether it hangs conditionally.
@@ -2446,7 +2443,7 @@ fn reset_trailing_whitespace_levels<B: Brush>(
     start: usize,
 ) {
     let shaped_text = &layout.data.shaped_text;
-    let trailing = |atom: &Atom<'_>| match atom.characters()[0].whitespace {
+    let trailing = |atom: &Atom<'_>| match atom.characters()[0].whitespace() {
         Whitespace::Space
         | Whitespace::IdeographicSpace
         | Whitespace::OtherSpaceSeparator
@@ -2486,11 +2483,8 @@ fn reset_trailing_whitespace_levels<B: Brush>(
             if from == item.shaped_cluster_range.start {
                 line_items[idx].bidi_level = base;
             } else {
-                let char_at = |cluster: u32| {
-                    shaped_text.shaped_clusters()[cluster as usize]
-                        .chars_range()
-                        .start
-                };
+                let char_at =
+                    |cluster: u32| shaped_text.shaped_clusters()[cluster as usize].chars_start();
                 let split = slice.text_byte_at(char_at(from));
                 let mut tail = line_items[idx].clone();
                 let head = &mut line_items[idx];
