@@ -141,8 +141,16 @@ fn cases() -> Vec<Case> {
 
 /// Widths inside `(lo, hi)` to break at again, an infinite end taken 40px past the other.
 fn inside(lo: f32, hi: f32, width: f32) -> Vec<f32> {
-    let lo = if lo.is_finite() { lo } else { width.min(hi) - 40. };
-    let hi = if hi.is_finite() { hi } else { width.max(lo) + 40. };
+    let lo = if lo.is_finite() {
+        lo
+    } else {
+        width.min(hi) - 40.
+    };
+    let hi = if hi.is_finite() {
+        hi
+    } else {
+        width.max(lo) + 40.
+    };
     [0.001_f32, 0.25, 0.5, 0.75, 0.999]
         .iter()
         .map(|t| lo + (hi - lo) * t)
@@ -191,7 +199,8 @@ fn a_width_below_a_plain_range_commits_other_lines() {
             if lo.is_finite() {
                 let (other, _) = broken(&c, lo - 0.01);
                 assert_ne!(
-                    other, at,
+                    other,
+                    at,
                     "{:?}: broken at {width}, the range starts at {lo}, and {} commits the same \
                      lines",
                     c.text,
@@ -210,7 +219,10 @@ fn only_fitting_bounds_a_breaking_with_no_soft_wrap() {
     let c = case("no\nsoft\nwraps");
     let mut layout = build(&c);
     layout.break_all_lines(Some(1000.));
-    let widest = layout.lines().map(|l| l.metrics().advance).fold(0., f32::max);
+    let widest = layout
+        .lines()
+        .map(|l| l.metrics().advance)
+        .fold(0., f32::max);
     assert_eq!(layout.break_fit_range(), (widest, f32::INFINITY));
     // An empty layout decides nothing by the width.
     let mut empty = build(&case(""));
@@ -249,4 +261,16 @@ fn white_space_that_hangs_as_far_as_it_overflows_pins_the_range() {
     assert!(lo < hi, "{lo}..{hi}");
     let (_, (lo, hi)) = broken(&c, text - 0.5);
     assert!(lo < hi, "{lo}..{hi}");
+}
+
+/// Lines taken by character count were not fitted to any width, so the
+/// range holds none.
+#[test]
+fn a_breaking_by_character_count_holds_at_no_width() {
+    let mut layout = build(&case("some words to count"));
+    let mut breaker = layout.break_lines();
+    while breaker.break_next_with_length(4).is_some() {}
+    breaker.finish();
+    let (lo, hi) = layout.break_fit_range();
+    assert!(lo > hi, "({lo}, {hi})");
 }

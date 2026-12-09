@@ -143,7 +143,9 @@ impl<B: Brush> Layout<B> {
     /// [`LineMetrics::inline_max_coord`](crate::LineMetrics), and so the free space alignment
     /// reads, and [`Self::layout_max_advance`]. A breaking with no soft wrap still bounds `lo`
     /// below by its widest line (each atom was found to fit) and leaves `hi` infinite; only an
-    /// empty layout, which reads no max advance, gives `(-inf, inf)`.
+    /// empty layout, which reads no max advance, gives `(-inf, inf)`. A breaking that took any
+    /// line by character count ([`BreakLines::break_next_with_length`]) gives `(inf, -inf)`,
+    /// which holds no width.
     ///
     /// The range is in line max advance terms, the value each decision compared plus the line's
     /// indent, rounded once in `f32`; it describes a breaking whose lines all had one max advance

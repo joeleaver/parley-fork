@@ -764,6 +764,15 @@ impl FitRange {
         on: true,
     };
 
+    /// No width: a breaking that compared no max advance for its lines
+    /// ([`BreakLines::break_next_with_length`]) holds at none.
+    pub(crate) const NONE: Self = Self {
+        lo: f32::INFINITY,
+        hi: f32::NEG_INFINITY,
+        pending: f32::NEG_INFINITY,
+        on: false,
+    };
+
     /// A text atom is appended at every max advance from `value` on: that waits in
     /// [`Self::pending`].
     #[inline(always)]
@@ -1702,10 +1711,10 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                             // content to end too (see `LineState::holds_atoms`); it is never the
                             // empty line the guard is against, and holds no atom twice.
                             let fits_hyphen = self.state.line.fits_soft_hyphen(
-                            max_advance,
-                            line_indent,
-                            &mut self.state.fit,
-                        );
+                                max_advance,
+                                line_indent,
+                                &mut self.state.fit,
+                            );
                             if (self.state.line.x != 0.0 || self.state.line.holds_atoms)
                                 && (fits_hyphen || self.state.prev_boundary.is_none())
                             {
@@ -1940,6 +1949,8 @@ impl<'a, B: Brush> BreakLines<'a, B> {
         }
 
         let line_indent = self.resolve_indent();
+        // Lines counted in characters, not fitted to a width.
+        self.state.fit = FitRange::NONE;
 
         // Track cluster count for this line
         let mut char_count: u32 = 0;
