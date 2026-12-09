@@ -132,6 +132,27 @@ impl<B: Brush> Layout<B> {
         self.data.layout_max_advance
     }
 
+    /// RINCH (rinch #3249): the line max advances `lo <= m < hi` at which the layout's
+    /// last line breaking would make every decision it made, and so commit the same lines, each
+    /// with the same content, advance and hanging white space. Each decision that reads the max
+    /// advance is recorded: where an atom or an inline box fits, where a line fits with the
+    /// hyphen or the split ligature it would end in, and how much conditionally hanging white
+    /// space hangs (a line whose hanging part follows the max advance pins the range to it).
+    ///
+    /// What is the max advance itself still follows it: each line's
+    /// [`LineMetrics::inline_max_coord`](crate::LineMetrics), and so the free space alignment
+    /// reads, and [`Self::layout_max_advance`]. A breaking with no soft wrap still bounds `lo`
+    /// below by its widest line (each atom was found to fit) and leaves `hi` infinite; only an
+    /// empty layout, which reads no max advance, gives `(-inf, inf)`.
+    ///
+    /// The range is in line max advance terms, the value each decision compared plus the line's
+    /// indent, rounded once in `f32`; it describes a breaking whose lines all had one max advance
+    /// ([`Self::break_all_lines`]). A breaker reverted to a saved state takes back the decisions
+    /// made since.
+    pub fn break_fit_range(&self) -> (f32, f32) {
+        self.data.fit_range
+    }
+
     /// Returns the computed width of the layout excluding the width of hanging whitespace.
     pub fn width(&self) -> f32 {
         self.data.width
