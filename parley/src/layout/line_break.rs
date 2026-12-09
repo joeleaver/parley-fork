@@ -751,7 +751,8 @@ pub(crate) struct FitRange {
     /// The text atoms' fits since the last opportunity marked or line committed, which the line
     /// may give back.
     pending: f32,
-    /// Off while the breaker ignores the max advance (an empty layout).
+    /// Off while the breaker ignores the max advance (an empty layout), and in [`Self::NONE`],
+    /// whose bounds no value recorded after it could move anyway.
     on: bool,
 }
 
