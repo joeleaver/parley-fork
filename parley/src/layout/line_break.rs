@@ -197,13 +197,15 @@ impl LineState {
     /// would draw; the white space that hangs after the soft hyphen is not fitted (rinch #2654:
     /// Chrome 157 keeps `123 Extra&shy; ordinary`'s `123 Extra- ` on one line in 76px, 75.3px
     /// less its space, and moves `Extra` down in 75px).
-    fn fits_soft_hyphen(&self, max_advance: f32) -> bool {
+    ///
+    /// RINCH (rinch #3249): each comparison is recorded in `fit`.
+    fn fits_soft_hyphen(&self, max_advance: f32, indent: f32, fit: &mut FitRange) -> bool {
         self.soft_hyphen
-            .is_none_or(|h| self.x - self.soft_hyphen_hang + h <= max_advance)
+            .is_none_or(|h| fit.le(self.x - self.soft_hyphen_hang + h, max_advance, indent))
             // RINCH (rinch #2381): and with a ligature it ends inside drawn as two pieces.
             && self
                 .ligature_end
-                .is_none_or(|d| self.x + d <= max_advance)
+                .is_none_or(|d| fit.le(self.x + d, max_advance, indent))
     }
 }
 
@@ -710,6 +712,124 @@ pub struct BoxBreakData {
     pub advance: f32,
 }
 
+/// RINCH (rinch #3249): the line max advances at which a line breaker makes every decision that
+/// reads the max advance as it made it: where an atom or a box fits, where a line fits with the
+/// hyphen or the split ligature it would end in, and how much of a line's conditionally hanging
+/// white space hangs. Each of those compares a value the breaker has summed from the content with
+/// the line's max advance (less its indent), so a breaker given any max advance strictly between
+/// [`Self::lo`] and [`Self::hi`] takes every branch it took, and commits the same lines with the
+/// same advances; only what is the max advance itself follows it (each line's
+/// [`LineMetrics::inline_max_coord`], the alignment free space read from it, and
+/// [`Layout::layout_max_advance`]).
+///
+/// A value is recorded in line max advance terms (the value plus the line's indent), rounded
+/// once in `f32`: a caller with a `text-indent` leaves a margin.
+///
+/// **What a text atom records.** Only whether it is appended: it may fit as it is, with a
+/// ligature split at its end (rinch #2381), or as white space that hangs, which append it alike,
+/// so it records the least max advance any of them appends it from ([`Self::atom_fits`]), or,
+/// when none does, that the max advance stays below that least ([`Self::overflows`]).
+///
+/// **The atoms a line gives back.** A line that takes the break opportunity it last marked
+/// (`prev_boundary`) gives back the text atoms appended since, and that they were appended
+/// decided nothing: at a smaller max advance one of them would not be, and the line would go
+/// back to the same opportunity. So their fits wait in [`Self::pending`] until the breaker marks
+/// an opportunity or commits a line, and are dropped when the line goes back
+/// ([`Self::give_back`]). It is the same opportunity at a smaller max advance because each
+/// decision that marks one is `value <= max advance` (recorded), which holds at a smaller max
+/// advance only if it held here, so none is marked after it that was not. Not dropped: an inline
+/// box's fit (a box that does not fit ends the line before it), and anything on a line that has
+/// overflowed already (`Overflow`: a `<wbr>` there may move the opportunity past it).
+///
+/// [`Layout::layout_max_advance`]: crate::Layout::layout_max_advance
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct FitRange {
+    /// Every value found to fit: the max advance must stay above it.
+    pub(crate) lo: f32,
+    /// Every value found not to fit: the max advance must stay below it.
+    pub(crate) hi: f32,
+    /// The text atoms' fits since the last opportunity marked or line committed, which the line
+    /// may give back.
+    pending: f32,
+    /// Off while the breaker ignores the max advance (an empty layout), and in [`Self::NONE`],
+    /// whose bounds no value recorded after it could move anyway.
+    on: bool,
+}
+
+impl FitRange {
+    /// No decision read the max advance yet.
+    pub(crate) const ANY: Self = Self {
+        lo: f32::NEG_INFINITY,
+        hi: f32::INFINITY,
+        pending: f32::NEG_INFINITY,
+        on: true,
+    };
+
+    /// No width: a breaking that compared no max advance for its lines
+    /// ([`BreakLines::break_next_with_length`]) holds at none.
+    pub(crate) const NONE: Self = Self {
+        lo: f32::INFINITY,
+        hi: f32::NEG_INFINITY,
+        pending: f32::NEG_INFINITY,
+        on: false,
+    };
+
+    /// A text atom is appended at every max advance from `value` on: that waits in
+    /// [`Self::pending`].
+    #[inline(always)]
+    fn atom_fits(&mut self, value: f32, indent: f32) {
+        if self.on {
+            self.pending = self.pending.max(value + indent);
+        }
+    }
+
+    /// A text atom is appended at no max advance from `value` on, and was not.
+    #[inline(always)]
+    fn overflows(&mut self, value: f32, indent: f32) {
+        if self.on {
+            self.hi = self.hi.min(value + indent);
+        }
+    }
+
+    /// The pending fits decided something: an opportunity is marked after them, or the line is
+    /// committed with them.
+    fn commit(&mut self) {
+        self.lo = self.lo.max(self.pending);
+        self.pending = f32::NEG_INFINITY;
+    }
+
+    /// The line goes back to the opportunity marked last, giving back the atoms whose fits are
+    /// pending.
+    fn give_back(&mut self) {
+        self.pending = f32::NEG_INFINITY;
+    }
+
+    /// `value <= max_advance`, recorded. `indent` is the line's, taken off its max advance.
+    #[inline(always)]
+    fn le(&mut self, value: f32, max_advance: f32, indent: f32) -> bool {
+        let fits = value <= max_advance;
+        if self.on {
+            let at = value + indent;
+            if fits {
+                self.lo = self.lo.max(at);
+            } else {
+                self.hi = self.hi.min(at);
+            }
+        }
+        fits
+    }
+
+    /// No max advance gives these decisions but the one they were made at: one that a value
+    /// follows continuously (white space that hangs only as far as it overflows).
+    fn pin(&mut self, max_advance: f32, indent: f32) {
+        if self.on {
+            let at = max_advance + indent;
+            self.lo = self.lo.max(at);
+            self.hi = self.hi.min(at);
+        }
+    }
+}
+
 #[derive(Clone)]
 /// The mutable state of the line breaker.
 ///
@@ -764,6 +884,10 @@ pub struct BreakerState {
     prev_boundary: Option<PrevBoundaryState>,
     /// Saved breaker state for the last emergency line-breaking opportunity
     emergency_boundary: Option<PrevBoundaryState>,
+    /// RINCH (rinch #3249): the decisions made so far that read the max advance. Not part of the
+    /// line state a break opportunity saves: the decisions that took a line back to one were
+    /// made all the same. Reverting to a saved `BreakerState` takes back what was decided since.
+    fit: FitRange,
 }
 
 impl Default for BreakerState {
@@ -784,6 +908,7 @@ impl Default for BreakerState {
             subtrees: SubtreeHistory::default(),
             prev_boundary: None,
             emergency_boundary: None,
+            fit: FitRange::ANY,
         }
     }
 }
@@ -901,6 +1026,8 @@ impl BreakerState {
     /// Store the current iteration state so that we can revert to it if we later want to take
     /// the line breaking opportunity at this point.
     fn mark_line_break_opportunity(&mut self) {
+        // RINCH (rinch #3249): the atoms before an opportunity are never given back to it.
+        self.fit.commit();
         self.prev_boundary = Some(PrevBoundaryState {
             item_idx: self.item_idx,
             run_idx: self.run_idx,
@@ -1106,6 +1233,8 @@ impl<'a, B: Brush> BreakLines<'a, B> {
         max_advance: f32,
         line_indent: f32,
     ) -> Option<YieldData> {
+        // RINCH (rinch #3249): the atoms the line is committed with fitted (`FitRange`).
+        self.state.fit.commit();
         // RINCH (rinch #2614): a line that ends at a soft hyphen draws a hyphen there, which is
         // part of its advance (and so of its alignment).
         if let Some(index) = self.line_end_soft_hyphen(reason) {
@@ -1127,6 +1256,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
             max_advance,
             reason,
             line_indent,
+            &mut self.state.fit,
         );
 
         // A line containing no text and no in-flow inline box (only out-of-flow ones) is an
@@ -1391,12 +1521,15 @@ impl<'a, B: Brush> BreakLines<'a, B> {
 
         // HACK: ignore max_advance for empty layouts
         // Prevents crash when width is too small (https://github.com/linebender/parley/issues/186)
-        let max_advance =
-            if self.layout.data.text_len == 0 && self.layout.data.inline_boxes.is_empty() {
-                f32::MAX
-            } else {
-                self.state.line_max_advance
-            };
+        let ignores_max_advance =
+            self.layout.data.text_len == 0 && self.layout.data.inline_boxes.is_empty();
+        let max_advance = if ignores_max_advance {
+            f32::MAX
+        } else {
+            self.state.line_max_advance
+        };
+        // RINCH (rinch #3249): nothing such a layout decides reads the max advance.
+        self.state.fit.on = !ignores_max_advance;
 
         let line_indent = self.resolve_indent();
 
@@ -1436,7 +1569,10 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                     // Compute the x position of the content being currently processed
                     let next_x = self.state.line.x + width_contribution;
 
-                    let box_will_be_appended = next_x <= max_advance || self.state.line.x == 0.0;
+                    // RINCH (rinch #3249): every comparison with the max advance is recorded
+                    // (`FitRange`).
+                    let box_will_be_appended = self.state.fit.le(next_x, max_advance, line_indent)
+                        || self.state.line.x == 0.0;
                     if height_contribution > self.state.line_max_height && box_will_be_appended {
                         return self.max_height_break_data(height_contribution);
                     }
@@ -1463,13 +1599,13 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                     // RINCH (rinch #2944): a box that overflows at the start of a line does not end
                     // the line at once: the `<wbr>`s after it that stay on an overflowing line
                     // (`Overflow`) go on its line first (`LineState::ends_after_box`).
-                    if next_x <= max_advance
+                    if self.state.fit.le(next_x, max_advance, line_indent)
                         || self.state.line.x == 0.0
                         || (self.state.line.text_wrap_mode != TextWrapMode::Wrap && !box_wraps)
                     {
                         // RINCH (rinch #2944): see `Overflow`. A wrapping box that overflows at
                         // the start of the line keeps the line break it always had after it.
-                        let overflows = next_x > max_advance;
+                        let overflows = !self.state.fit.le(next_x, max_advance, line_indent);
                         let breaks_after = overflows
                             && (self.state.line.text_wrap_mode == TextWrapMode::Wrap || box_wraps);
                         if overflows {
@@ -1483,7 +1619,11 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                         // is disabled. RINCH (rinch #2614): after a zero-height box that follows a
                         // soft hyphen (an element's end edge) the line draws the hyphen, and must
                         // fit with it, as at the opportunity after the soft hyphen itself.
-                        let fits_hyphen = self.state.line.fits_soft_hyphen(max_advance);
+                        let fits_hyphen = self.state.line.fits_soft_hyphen(
+                            max_advance,
+                            line_indent,
+                            &mut self.state.fit,
+                        );
                         if breaks_after
                             || (self.state.line.text_wrap_mode == TextWrapMode::Wrap
                                 && (fits_hyphen || self.state.prev_boundary.is_none()))
@@ -1571,7 +1711,11 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                             // RINCH (rinch #2944): a line that holds only zero-advance atoms has
                             // content to end too (see `LineState::holds_atoms`); it is never the
                             // empty line the guard is against, and holds no atom twice.
-                            let fits_hyphen = self.state.line.fits_soft_hyphen(max_advance);
+                            let fits_hyphen = self.state.line.fits_soft_hyphen(
+                                max_advance,
+                                line_indent,
+                                &mut self.state.fit,
+                            );
                             if (self.state.line.x != 0.0 || self.state.line.holds_atoms)
                                 && (fits_hyphen || self.state.prev_boundary.is_none())
                             {
@@ -1601,21 +1745,49 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                         // a ligature fits when the line fits ended there, the ligature drawn as
                         // two pieces (Chrome 157 breaks `a->b` as `a-` / `>b` in 20px, where the
                         // arrow does not fit after `a`). The next atom then breaks the line there.
-                        let ligature_fits =
-                            next_x > max_advance && style.text_wrap_mode == TextWrapMode::Wrap && {
-                                let end = atom.shaped_clusters_range().end;
-                                self.layout.data.ligature_end_at(end).is_some_and(|(_, d)| {
-                                    next_x + d <= max_advance
-                                        && self.layout.data.shaped_text.shaped_clusters()
-                                            [end as usize]
-                                            .is_soft_wrap_opportunity_before()
+                        //
+                        // RINCH (rinch #3249): the line ending there fits from `ligature_at` on.
+                        let fits = next_x <= max_advance;
+                        let ligature_at = if !fits && style.text_wrap_mode == TextWrapMode::Wrap {
+                            let end = atom.shaped_clusters_range().end;
+                            self.layout
+                                .data
+                                .ligature_end_at(end)
+                                .filter(|_| {
+                                    self.layout.data.shaped_text.shaped_clusters()[end as usize]
+                                        .is_soft_wrap_opportunity_before()
                                 })
-                            };
+                                .map(|(_, d)| next_x + d)
+                        } else {
+                            None
+                        };
+                        let ligature_fits = ligature_at.is_some_and(|at| at <= max_advance);
 
                         // If the content fits (the x position does NOT exceed max_advance)
                         //
                         // We simply append the atom to the current line
-                        if next_x <= max_advance || ligature_fits {
+                        //
+                        // RINCH (rinch #3249): recorded as `FitRange` says, by whether the atom is
+                        // appended (here, or below as white space that hangs).
+                        if fits || ligature_fits {
+                            // White space that fits would hang, as below, where it did not.
+                            let at = if !fits {
+                                ligature_at
+                            } else if whitespace != Whitespace::None {
+                                let (hanging, all_hang) = atom_hanging_advance(
+                                    slice,
+                                    &atom,
+                                    &self.layout.data.styles,
+                                    spacing,
+                                    item.bidi_level.is_rtl(),
+                                );
+                                (!all_hang).then_some(next_x - hanging)
+                            } else {
+                                Some(next_x)
+                            };
+                            if let Some(at) = at {
+                                self.state.fit.atom_fits(at, line_indent);
+                            }
                             if max_height_exceeded {
                                 return self.max_height_break_data(line_height);
                             }
@@ -1643,7 +1815,20 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                                 spacing,
                                 item.bidi_level.is_rtl(),
                             );
-                            if all_hang || next_x - hanging <= max_advance {
+                            let hang_at = (!all_hang).then_some(next_x - hanging);
+                            let hangs = hang_at.is_none_or(|at| at <= max_advance);
+                            let fit = &mut self.state.fit;
+                            match hang_at {
+                                // It hangs whatever the max advance.
+                                None => {}
+                                Some(at) if hangs => fit.atom_fits(at, line_indent),
+                                // Appended from none of them: the max advance stays below all.
+                                Some(at) => fit.overflows(
+                                    ligature_at.map_or(at, |l| l.min(at)).min(next_x),
+                                    line_indent,
+                                ),
+                            }
+                            if hangs {
                                 if max_height_exceeded {
                                     return self.max_height_break_data(line_height);
                                 }
@@ -1680,6 +1865,12 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                                 );
                                 self.state.mark_line_break_opportunity();
                             } else if let Some(prev) = self.state.prev_boundary.take() {
+                                // RINCH (rinch #3249): the atoms since the opportunity are given
+                                // back with their fits (`FitRange`), on a line that has not
+                                // overflowed.
+                                if self.state.line.overflow == Overflow::None {
+                                    self.state.fit.give_back();
+                                }
                                 self.state.reset_to(prev);
                                 return self.start_new_line(
                                     BreakReason::Regular,
@@ -1759,6 +1950,8 @@ impl<'a, B: Brush> BreakLines<'a, B> {
         }
 
         let line_indent = self.resolve_indent();
+        // Lines counted in characters, not fitted to a width.
+        self.state.fit = FitRange::NONE;
 
         // Track cluster count for this line
         let mut char_count: u32 = 0;
@@ -2119,6 +2312,8 @@ impl<B: Brush> Drop for BreakLines<'_, B> {
         self.layout.data.full_width = layout_full_width;
         self.layout.data.height = height as f32;
         self.layout.data.layout_max_advance = self.state.layout_max_advance;
+        self.state.fit.commit();
+        self.layout.data.fit_range = (self.state.fit.lo, self.state.fit.hi);
 
         // Save the computed lines to the layout
         self.lines.swap(&mut self.layout.data);
@@ -2133,6 +2328,7 @@ fn commit_line<B: Brush>(
     max_advance: f32,
     break_reason: BreakReason,
     line_indent: f32,
+    fit: &mut FitRange,
 ) {
     let shaped_text = &layout.data.shaped_text;
     let shaped_clusters = shaped_text.shaped_clusters();
@@ -2247,12 +2443,24 @@ fn commit_line<B: Brush>(
     let base_level = line_start.map_or(layout.data.base_level, |at| layout.data.base_level_at(at));
     reset_trailing_whitespace_levels(layout, base_level, &mut lines.line_items, start_item_idx);
     let end_item_idx = lines.line_items.len();
-    let (hanging_advance, justification_end_cluster, hanging_opportunities) = hanging_whitespace(
-        layout,
-        base_level,
-        &lines.line_items[start_item_idx..end_item_idx],
-        overflow,
-    );
+    let (hanging_advance, justification_end_cluster, hanging_opportunities, conditional) =
+        hanging_whitespace(
+            layout,
+            base_level,
+            &lines.line_items[start_item_idx..end_item_idx],
+            overflow,
+        );
+    // RINCH (rinch #3249): conditionally hanging white space, `conditional` wide, hangs as far as
+    // the line overflows: nothing of it while the line fits (`x <= max_advance`), all of it once
+    // the overflow is that wide (`x - conditional >= max_advance`), and in between a part that
+    // follows the max advance.
+    if overflow.is_finite()
+        && let Some(conditional) = conditional.filter(|a| *a > 0.)
+        && !fit.le(state.x, max_advance, line_indent)
+        && fit.le(state.x - conditional, max_advance, line_indent)
+    {
+        fit.pin(max_advance, line_indent);
+    }
     // The word separators counted as the line was built include the line's hanging whitespace, and
     // hanging whitespace is not stretched by justification.
     let num_justification_opportunities = state.num_word_separators - hanging_opportunities;
@@ -2318,6 +2526,9 @@ fn commit_line<B: Brush>(
 /// trailing whitespace as being a suffix of conditionally hanging whitespace preceded by
 /// unconditionally hanging whitespace (and either can be empty). If the conditionally hanging
 /// suffix hangs in full, the unconditionally hanging whitespace hangs in full.
+///
+/// RINCH (rinch #3249): and, last, the advance of that conditionally hanging suffix, `None`
+/// when the line ends in none: what of the result depends on `overflow`.
 //
 // Note: This runs once per line, but it called in the line breaker's per-atom loop. The compiler
 // sometimes decides to inline it, which (as of writing) makes the line breaker 5-10% slower.
@@ -2327,7 +2538,7 @@ fn hanging_whitespace<B: Brush>(
     base_level: BidiLevel,
     line_items: &[LineItemData],
     overflow: f32,
-) -> (f32, u32, u32) {
+) -> (f32, u32, u32, Option<f32>) {
     let mut hanging_whitespace_advance = 0.;
     // Atoms with shaped clusters before this index may be stretched by justification.
     let mut justification_end_cluster = u32::MAX;
@@ -2426,6 +2637,7 @@ fn hanging_whitespace<B: Brush>(
         hanging_whitespace_advance,
         justification_end_cluster,
         hanging_opportunities,
+        conditional_advance,
     )
 }
 

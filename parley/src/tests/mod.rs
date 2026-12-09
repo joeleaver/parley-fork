@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 mod test_analysis;
+mod test_break_fit_range;
 mod test_builders;
 mod test_inline_box_bidi;
 mod test_ligature_break;

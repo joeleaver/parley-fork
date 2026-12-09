@@ -252,6 +252,9 @@ pub(crate) struct LayoutData<B: Brush> {
     pub(crate) aligned_subtree_offsets: Vec<AlignedSubtreeOffset>,
     /// The width constraint that was used to line break the layout
     pub(crate) layout_max_advance: f32,
+    /// RINCH (rinch #3249): the line max advances, `(lo, hi)`, strictly between which the last
+    /// line breaking makes every decision as it did (`line_break::FitRange`).
+    pub(crate) fit_range: (f32, f32),
     /// The computed width of the layout excluding hanging whitespace
     pub(crate) width: f32,
     /// The computed width of the layout including hanging whitespace
@@ -292,6 +295,7 @@ impl<B: Brush> Default for LayoutData<B> {
             aligned_subtree_offsets: Vec::new(),
             alignment: None,
             layout_max_advance: 0.0,
+            fit_range: (f32::NEG_INFINITY, f32::INFINITY),
             indent_amount: 0.0,
             indent_options: IndentOptions::default(),
         }
@@ -332,6 +336,7 @@ impl<B: Brush> LayoutData<B> {
         self.full_width = 0.;
         self.height = 0.;
         self.layout_max_advance = 0.0;
+        self.fit_range = (f32::NEG_INFINITY, f32::INFINITY);
         self.indent_amount = 0.0;
         self.indent_options = IndentOptions::default();
         self.styles.clear();
