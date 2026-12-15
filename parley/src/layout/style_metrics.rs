@@ -100,11 +100,13 @@ pub(crate) struct StyleMetrics {
 ///
 /// Relies on the style table being ordered parent-first (`style.parent <= index`), which both
 /// style builders guarantee. `shaped_text` is the already shaped text of the layout, whose run
-/// metrics are reused where a style's first available font was also used for shaping.
+/// metrics are reused where a style's first available font was also used for shaping (at the
+/// same size and variation location); `char_style_indices` maps its characters to `styles`.
 pub(crate) fn resolve_style_metrics<B: Brush>(
     rcx: &ResolveContext,
     fcx: &mut FontContext,
     styles: &[ResolvedStyle<B>],
+    char_style_indices: &[u16],
     shaped_text: &ShapedText,
     quantize: bool,
     scale: f32,
@@ -124,8 +126,16 @@ pub(crate) fn resolve_style_metrics<B: Brush>(
             })
             .and_then(|font| {
                 let variations = rcx.variations(style.font_variations).unwrap_or(&[]);
-                shaped_run_metrics(shaped_text, &font, style.font_size, variations)
-                    .or_else(|| FontMetrics::from_font_instance(&font, style.font_size, variations))
+                shaped_run_metrics(
+                    rcx,
+                    styles,
+                    char_style_indices,
+                    shaped_text,
+                    &font,
+                    style.font_size,
+                    variations,
+                )
+                .or_else(|| FontMetrics::from_font_instance(&font, style.font_size, variations))
             })
             .unwrap_or_else(|| FontMetrics::fallback(style.font_size));
 
@@ -179,29 +189,38 @@ pub(crate) fn resolve_style_metrics<B: Brush>(
     }
 }
 
-/// The metrics of a shaped run using `font` at `font_size`, if any: the shaper has then already
-/// computed the metrics this style needs. Only used at the font's default variation location,
-/// which covers the common non-variable-font case without re-resolving axes.
-fn shaped_run_metrics(
+/// The metrics of a shaped run using `font` at `font_size` with `variations`, if any: the shaper
+/// has then already computed the metrics this style needs.
+///
+/// RINCH (rinch #3450): a run's variation location is its font's synthesis (`FontInstance`
+/// equality compares it, the optical size included) and its item's variations, which every
+/// character of the run shares (`shape_text` starts an item where they change), so the run's
+/// first character's style gives them. This used to require the default location, which no run
+/// of a face with an `opsz` axis has under `font-optical-sizing: auto`: every style computed its
+/// metrics again.
+fn shaped_run_metrics<B: Brush>(
+    rcx: &ResolveContext,
+    styles: &[ResolvedStyle<B>],
+    char_style_indices: &[u16],
     shaped_text: &ShapedText,
     font: &FontInstance,
     font_size: f32,
     variations: &[crate::FontVariation],
 ) -> Option<FontMetrics> {
-    if !variations.is_empty() || !font.synthesis.variation_settings().is_empty() {
-        return None;
-    }
     let font_index = shaped_text.fonts().iter().position(|f| f == font)?;
-    let coords = shaped_text.normalized_coords();
+    let run_variations = |run: &parley_engine::ShapedRun| {
+        let style = char_style_indices
+            .get(run.range.char_range.start)
+            .and_then(|index| styles.get(usize::from(*index)))?;
+        Some(rcx.variations(style.font_variations).unwrap_or(&[]))
+    };
     shaped_text
         .runs()
         .iter()
         .find(|run| {
             run.font_index == font_index
                 && run.font_size.to_bits() == font_size.to_bits()
-                && coords[run.normalized_coords_range.clone()]
-                    .iter()
-                    .all(|c| c.to_bits() == 0)
+                && run_variations(run) == Some(variations)
         })
         .map(|run| run.font_metrics)
 }

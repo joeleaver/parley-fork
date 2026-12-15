@@ -92,52 +92,56 @@ impl<'a> From<ShapeInstanceKey<'a>> for ShapeInstanceId {
     }
 }
 
+/// The plans of one font, script, direction, language and set of features.
+///
+/// RINCH (rinch #3450): not keyed on the font's variation location (its synthesis and
+/// variations). A harfrust plan depends on the location only through the `GSUB`/`GPOS` feature
+/// variation records it selects ([`harfrust::ShapePlanKey::matches`]), so every location with the
+/// same records shares one plan: under `font-optical-sizing: auto` each font size is its own
+/// location, and keying on it built a plan per size. The entry holds one plan per set of records
+/// met ([`MAX_PLANS_PER_KEY`]); most fonts have none, and so one plan.
 pub(crate) struct ShapePlanId {
     /// The font collection's blob ID.
     font_blob_id: u64,
     /// The font's index in the font collection.
     font_index: u32,
-    synthesis: fontique::Synthesis,
     direction: harfrust::Direction,
     script: harfrust::Script,
     language: Option<harfrust::Language>,
     features: Box<[harfrust::Feature]>,
-    variations: Option<Box<[FontVariation]>>,
 }
+
+/// RINCH (rinch #3450): the plans one [`ShapePlanId`] keeps, one per set of feature variation
+/// records; the oldest is dropped past it.
+pub(crate) const MAX_PLANS_PER_KEY: usize = 4;
 
 pub(crate) struct ShapePlanKey<'a> {
     /// The font collection's blob ID.
     font_blob_id: u64,
     /// The font's index in the font collection.
     font_index: u32,
-    synthesis: &'a fontique::Synthesis,
     direction: harfrust::Direction,
     script: harfrust::Script,
     language: Option<harfrust::Language>,
     features: &'a [harfrust::Feature],
-    variations: Option<&'a [FontVariation]>,
 }
 
 impl<'a> ShapePlanKey<'a> {
     pub(crate) const fn new(
         font_blob_id: u64,
         font_index: u32,
-        synthesis: &'a fontique::Synthesis,
         direction: harfrust::Direction,
         script: harfrust::Script,
         language: Option<harfrust::Language>,
         features: &'a [harfrust::Feature],
-        variations: Option<&'a [FontVariation]>,
     ) -> Self {
         Self {
             font_blob_id,
             font_index,
-            synthesis,
             direction,
             script,
             language,
             features,
-            variations,
         }
     }
 }
@@ -147,12 +151,10 @@ impl<'a> Equivalent<ShapePlanId> for ShapePlanKey<'a> {
     fn equivalent(&self, key: &ShapePlanId) -> bool {
         self.font_blob_id == key.font_blob_id
             && self.font_index == key.font_index
-            && *self.synthesis == key.synthesis
             && self.direction == key.direction
             && self.script == key.script
             && self.language == key.language
             && self.features.len() == key.features.len()
-            && self.variations == key.variations.as_deref()
             && self
                 .features
                 .iter()
@@ -167,12 +169,10 @@ impl<'a> From<ShapePlanKey<'a>> for ShapePlanId {
         Self {
             font_blob_id: key.font_blob_id,
             font_index: key.font_index,
-            synthesis: *key.synthesis,
             direction: key.direction,
             script: key.script,
             language: key.language,
             features: key.features.to_vec().into(),
-            variations: key.variations.map(|v| v.to_vec().into()),
         }
     }
 }

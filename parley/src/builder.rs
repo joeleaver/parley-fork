@@ -450,6 +450,7 @@ fn build_into_layout<B: Brush>(
         &lcx.rcx,
         fcx,
         &lcx.style_table,
+        &lcx.char_style_indices,
         &layout.data.shaped_text,
         options.quantize,
         options.scale,
