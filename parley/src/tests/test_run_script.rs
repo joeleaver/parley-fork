@@ -83,11 +83,14 @@ fn a_text_with_no_real_script_is_latin() {
 }
 
 #[test]
-fn a_run_in_another_face_keeps_its_segments_script() {
-    // The digits after the Arabic letters are shaped in the same Arabic segment, even where a
-    // different face draws them (a separate run).
+fn digits_after_arabic_letters_take_the_arabic_script() {
+    // The digits sit at bidi level 2 in the right-to-left paragraph, a segment (and so a run) of
+    // their own, and take the script before them.
     let runs = run_scripts("لا 12", "Noto Kufi Arabic");
-    assert!(!runs.is_empty());
+    assert!(
+        runs.iter().any(|(text, _)| text == "12"),
+        "the digits are a run of their own: {runs:?}"
+    );
     for (text, script) in &runs {
         assert_eq!(*script, ARABIC, "{text:?}");
     }
