@@ -396,13 +396,15 @@ pub struct Synthesis {
 }
 
 impl Synthesis {
-    /// Returns `true` if any synthesis suggestions are available.
+    /// Returns `true` if any synthesis suggestions are available, an optical
+    /// size ([`Self::with_optical_size`]) included.
     pub fn any(&self) -> bool {
         self.len != 0 || self.embolden || self.skew != 0
     }
 
     /// Returns the variation settings that should be applied to match the
-    /// requested attributes.
+    /// requested attributes, and the optical size if one was set
+    /// ([`Self::with_optical_size`]).
     ///
     /// When using `parley`, these can be used to create `FontVariation`
     /// settings.
