@@ -9,6 +9,7 @@ mod test_ligature_break;
 mod test_line_edge_caret;
 mod test_optical_sizing;
 mod test_plaintext_paragraphs;
+mod test_run_script;
 mod test_soft_hyphen;
 mod test_style_metrics;
 mod test_wbr;

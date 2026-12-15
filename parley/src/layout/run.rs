@@ -166,6 +166,17 @@ impl<'a, B: Brush> Run<'a, B> {
             .map_or(self.shaped.bidi_level, |item| item.bidi_level)
     }
 
+    /// RINCH (rinch #3157): the script the run was shaped with, its segment's script.
+    ///
+    /// Characters with no script of their own (Common, Inherited or Unknown, such as digits,
+    /// punctuation, emoji or combining marks) take the script of the characters before them in
+    /// the text, or of the first character with a script when they lead it, or Latin when no
+    /// character has one. So this is the script the shaper was given, which can differ from what
+    /// guessing from the run's own characters gives (harfrust's `guess_segment_properties`).
+    pub fn script(&self) -> fontique::Script {
+        self.shaped.script
+    }
+
     /// Returns the cluster range for the run.
     ///
     /// The indices are grapheme cluster indices, relative to the shaped run this [`Run`] belongs
