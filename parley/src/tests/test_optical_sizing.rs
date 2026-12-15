@@ -123,3 +123,37 @@ fn the_runs_coordinates_carry_the_optical_size() {
         .collect();
     assert_eq!(coords, [0, 3072], "wght at its default, opsz at 20");
 }
+
+/// RINCH (rinch #3450): a shape plan is shared by the optical sizes that select the same `GSUB`
+/// feature variation record, and only by them. "Rinch Feature Variations"
+/// (`assets/make_feature_variations_font.py`) substitutes `a.alt` (900 units) for `a` (500) from
+/// opsz 40 up, so one layout context shaping `a` at each size in turn must switch glyphs at 40px
+/// both ways, from plans it already holds.
+#[test]
+fn a_shared_plan_keeps_each_sizes_feature_variations() {
+    const FEATURE_VARIATIONS: &[u8] = include_bytes!("assets/RinchFeatureVariations.ttf");
+    let mut fcx = create_font_context();
+    fcx.collection.register_fonts(
+        peniko::Blob::new(std::sync::Arc::new(FEATURE_VARIATIONS)),
+        None,
+    );
+    let mut lcx: LayoutContext<ColorBrush> = LayoutContext::new();
+    for font_size in [20., 40., 20., 60., 39., 72.] {
+        let root = TextStyle {
+            font_family: FontFamily::from("Rinch Feature Variations"),
+            font_size,
+            ..TextStyle::default()
+        };
+        let mut builder = lcx.tree_builder(&mut fcx, 1., false, &root);
+        builder.push_text("a");
+        let (mut layout, _) = builder.build();
+        layout.break_all_lines(None);
+        let units: f32 = if font_size >= 40. { 900. } else { 500. };
+        let got = advances(&layout);
+        assert_eq!(got.len(), 1, "at {font_size}px");
+        assert!(
+            (got[0] - units * font_size / 1000.).abs() < 0.001,
+            "at {font_size}px: {got:?}, {units} units"
+        );
+    }
+}

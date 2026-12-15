@@ -90,7 +90,7 @@ impl From<FontInstanceRef<'_>> for FontInstance {
 pub struct Shaper {
     shape_data_cache: LruCache<cache::ShapeDataKey, harfrust::ShaperData>,
     shape_instance_cache: LruCache<cache::ShapeInstanceId, harfrust::ShaperInstance>,
-    shape_plan_cache: LruCache<cache::ShapePlanId, harfrust::ShapePlan>,
+    shape_plan_cache: LruCache<cache::ShapePlanId, Vec<harfrust::ShapePlan>>,
     unicode_buffer: Option<harfrust::UnicodeBuffer>,
     features: Vec<harfrust::Feature>,
     char_cluster: CharCluster,
@@ -304,27 +304,40 @@ fn shape_segment(
             .shaper(&font_ref)
             .instance(Some(instance))
             .build();
-        let shaper_plan = scx.shape_plan_cache.entry(
+        // RINCH (rinch #3450): a plan is shared by every location that selects the same feature
+        // variation records (`cache::ShapePlanId`).
+        let plans = scx.shape_plan_cache.entry_mut(
             cache::ShapePlanKey::new(
                 font.font.data.id(),
                 font.font.index,
-                &font.synthesis,
                 direction,
                 hb_script,
                 language.clone(),
                 &scx.features,
-                Some(options.variations),
             ),
-            || {
-                harfrust::ShapePlan::new(
+            Vec::new,
+        );
+        let plan_key = harfrust::ShapePlanKey::new(Some(hb_script), direction)
+            .language(language.as_ref())
+            .instance(Some(instance))
+            .features(&scx.features);
+        let plan_index = match plans.iter().position(|plan| plan_key.matches(plan)) {
+            Some(index) => index,
+            None => {
+                if plans.len() >= cache::MAX_PLANS_PER_KEY {
+                    plans.remove(0);
+                }
+                plans.push(harfrust::ShapePlan::new(
                     &harf_shaper,
                     direction,
                     Some(hb_script),
                     language.as_ref(),
                     &scx.features,
-                )
-            },
-        );
+                ));
+                plans.len() - 1
+            }
+        };
+        let shaper_plan = &plans[plan_index];
 
         // Prepare harfrust buffer
         let mut buffer = mem::take(&mut scx.unicode_buffer).unwrap();
