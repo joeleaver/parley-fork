@@ -10,9 +10,9 @@ use std::sync::Arc;
 
 use fontique::{Blob, Collection, CollectionOptions, SourceCache};
 use parley::{
-    BoundingBox, FontContext, FontFamily, FontFamilyName, Layout, LayoutContext, LineHeight,
-    PlainEditor, PlainEditorDriver, PositionedLayoutItem, RangedBuilder, StyleProperty, TextStyle,
-    TreeBuilder,
+    BoundingBox, FontContext, FontFamily, FontFamilyName, FontOpticalSizing, Layout, LayoutContext,
+    LineHeight, PlainEditor, PlainEditorDriver, PositionedLayoutItem, RangedBuilder, StyleProperty,
+    TextStyle, TreeBuilder,
 };
 use peniko::{Color, kurbo::Size};
 use vello_cpu::Pixmap;
@@ -171,7 +171,7 @@ impl TestEnv {
         &mut self.max_screenshot_size
     }
 
-    fn default_style(&self) -> [StyleProperty<'static, ColorBrush>; 3] {
+    fn default_style(&self) -> [StyleProperty<'static, ColorBrush>; 4] {
         [
             StyleProperty::Brush(ColorBrush {
                 color: self.text_color,
@@ -180,6 +180,9 @@ impl TestEnv {
             // When our tests were originally generated, they used this style value, as it was the default.
             // To avoid regenerating all tests, as the default has now changed, set this explicitly.
             StyleProperty::LineHeight(LineHeight::FontSizeRelative(1.0)),
+            // RINCH (rinch #3380): likewise, the snapshots were drawn with no optical sizing; the
+            // default is now CSS's `auto`, which moves the faces with an `opsz` axis.
+            StyleProperty::FontOpticalSizing(FontOpticalSizing::None),
         ]
     }
 

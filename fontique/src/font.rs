@@ -120,7 +120,10 @@ impl FontInfo {
 
     /// Returns synthesis suggestions for this font with the given attributes.
     pub fn synthesis(&self, width: FontWidth, style: FontStyle, weight: FontWeight) -> Synthesis {
-        let mut synth = Synthesis::default();
+        let mut synth = Synthesis {
+            optical_size_axis: self.has_optical_size_axis(),
+            ..Synthesis::default()
+        };
         let mut len = 0_usize;
         if self.has_width_axis() && self.width != width {
             synth.vars[len] = (Tag::new(b"wdth"), width.percentage());
@@ -381,25 +384,49 @@ pub struct AxisInfo {
 /// [`QueryFont::synthesis`]: crate::QueryFont::synthesis
 #[derive(Copy, Clone, Default, PartialEq)]
 pub struct Synthesis {
-    vars: [(Tag, f32); 3],
+    // RINCH (rinch #3380): room for `opsz` after the three attribute axes
+    // (`wdth`, `wght`, and one of `ital`/`slnt`).
+    vars: [(Tag, f32); 4],
     len: u8,
     embolden: bool,
     skew: i8,
+    /// RINCH (rinch #3380): whether the font has an `opsz` axis, for
+    /// [`Self::with_optical_size`].
+    optical_size_axis: bool,
 }
 
 impl Synthesis {
-    /// Returns `true` if any synthesis suggestions are available.
+    /// Returns `true` if any synthesis suggestions are available, an optical
+    /// size ([`Self::with_optical_size`]) included.
     pub fn any(&self) -> bool {
         self.len != 0 || self.embolden || self.skew != 0
     }
 
     /// Returns the variation settings that should be applied to match the
-    /// requested attributes.
+    /// requested attributes, and the optical size if one was set
+    /// ([`Self::with_optical_size`]).
     ///
     /// When using `parley`, these can be used to create `FontVariation`
     /// settings.
     pub fn variation_settings(&self) -> &[(Tag, f32)] {
         &self.vars[..self.len as usize]
+    }
+
+    /// RINCH (rinch #3380): these suggestions with the font's `opsz` axis
+    /// set to `size`, if it has one; unchanged if it has none.
+    ///
+    /// CSS `font-optical-sizing: auto` (CSS Fonts 4 §5.4): the used font size,
+    /// in CSS pixels, is the optical size. Applied before any
+    /// `font-variation-settings`, which a shaper applies after these and so
+    /// override it for an `opsz` they name, as in Chrome.
+    #[must_use]
+    pub fn with_optical_size(mut self, size: f32) -> Self {
+        let len = self.len as usize;
+        if self.optical_size_axis && len < self.vars.len() {
+            self.vars[len] = (Tag::new(b"opsz"), size);
+            self.len += 1;
+        }
+        self
     }
 
     /// Returns `true` if the scaler should apply a faux bold.
