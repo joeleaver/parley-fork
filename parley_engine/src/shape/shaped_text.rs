@@ -6,7 +6,7 @@
 use core::ops::Range;
 
 use alloc::vec::Vec;
-use parlance::{BidiLevel, NormalizedCoord};
+use parlance::{BidiLevel, NormalizedCoord, Script};
 use skrifa::MetadataProvider;
 
 use crate::{
@@ -818,6 +818,7 @@ impl ShapedText {
             glyphs_range: glyphs_start..self.glyphs.len(),
             normalized_coords_range,
             bidi_level: segment.bidi_level,
+            script: segment.script,
             advance: run_advance,
             font_metrics,
         });
@@ -846,6 +847,10 @@ pub struct ShapedRun {
     pub normalized_coords_range: Range<usize>,
     /// The bidi level of the run.
     pub bidi_level: BidiLevel,
+    /// RINCH (rinch #3157): the script the run was shaped with: its segment's
+    /// ([`Segment::script`](crate::itemize::Segment::script)), resolved over the whole text, so a
+    /// run of characters with no script of their own has the script before them.
+    pub script: Script,
     /// Total advance of the run.
     pub advance: f32,
     /// The font metrics of this run.
