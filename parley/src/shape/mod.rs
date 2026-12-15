@@ -187,7 +187,13 @@ pub(crate) fn shape_text<'a, B: Brush>(
         })
     };
 
-    let font_selector = FontSelector::new(&mut fq, rcx, styles, analysis_data_sources);
+    let font_selector = FontSelector::new(
+        &mut fq,
+        rcx,
+        styles,
+        layout.data.scale,
+        analysis_data_sources,
+    );
 
     scx.shape_text(
         text,
@@ -309,6 +315,9 @@ struct FontSelector<'a, 'b, B: Brush> {
     styles: &'a [ResolvedStyle<B>],
     style_index: u16,
     attrs: fontique::Attributes,
+    /// RINCH (rinch #3380): the layout's scale, which a style's font size is multiplied by and its
+    /// optical size is not ([`ResolvedStyle::optical_size`]).
+    scale: f32,
 
     /// Whether [`Self::query`] yields any font, cached.
     query_yields_font: Option<bool>,
@@ -328,6 +337,7 @@ impl<'a, 'b, B: Brush> FontSelector<'a, 'b, B> {
         query: &'b mut Query<'a>,
         rcx: &'a ResolveContext,
         styles: &'a [ResolvedStyle<B>],
+        scale: f32,
         analysis_data_sources: &'a AnalysisDataSources,
     ) -> Self {
         let attrs = fontique::Attributes::default();
@@ -339,6 +349,7 @@ impl<'a, 'b, B: Brush> FontSelector<'a, 'b, B> {
             styles,
             style_index: 0,
             attrs,
+            scale,
             query_yields_font: None,
             last_resort_font: LastResortFont::Unresolved,
 
@@ -435,8 +446,11 @@ impl<'a, 'b, B: Brush> parley_engine::FontSelector for FontSelector<'a, 'b, B> {
                 self.fonts_id = None;
             }
 
+            let style = &self.styles[usize::from(self.style_index)];
             return if let LastResortFont::Resolved(ref font) = self.last_resort_font {
-                Some(font.as_ref())
+                let mut font = font.as_ref();
+                font.synthesis = style.synthesis_for(font.synthesis, self.scale);
+                Some(font)
             } else {
                 None
             };
@@ -479,10 +493,13 @@ impl<'a, 'b, B: Brush> parley_engine::FontSelector for FontSelector<'a, 'b, B> {
             }
         });
 
+        let style = &self.styles[usize::from(self.style_index)];
+        let scale = self.scale;
         selected_font.map(|font| FontInstanceRef {
             data: &font.blob,
             index: font.index,
-            synthesis: &font.synthesis,
+            // RINCH (rinch #3380): with the style's optical size, if the font has the axis.
+            synthesis: style.synthesis_for(font.synthesis, scale),
         })
     }
 }

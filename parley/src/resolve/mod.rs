@@ -148,6 +148,7 @@ impl ResolveContext {
             StyleProperty::FontWeight(value) => FontWeight(*value),
             StyleProperty::FontVariations(value) => FontVariations(self.resolve_variations(value)),
             StyleProperty::FontFeatures(value) => FontFeatures(self.resolve_features(value)),
+            StyleProperty::FontOpticalSizing(value) => FontOpticalSizing(*value),
             StyleProperty::Locale(value) => Locale(*value),
             StyleProperty::Brush(value) => Brush(value.clone()),
             StyleProperty::Underline(value) => Underline(*value),
@@ -189,6 +190,7 @@ impl ResolveContext {
             font_weight: raw_style.font_weight,
             font_variations: self.resolve_variations(&raw_style.font_variations),
             font_features: self.resolve_features(&raw_style.font_features),
+            font_optical_sizing: raw_style.font_optical_sizing,
             locale: raw_style.locale,
             brush: raw_style.brush.clone(),
             underline: ResolvedDecoration {
@@ -366,6 +368,8 @@ pub(crate) enum ResolvedProperty<B: Brush> {
     FontVariations(Resolved<FontVariation>),
     /// Font feature settings.
     FontFeatures(Resolved<FontFeature>),
+    /// CSS `font-optical-sizing` (RINCH, rinch #3380).
+    FontOpticalSizing(crate::style::FontOpticalSizing),
     /// Locale.
     Locale(Option<Language>),
     /// Brush for rendering text.
@@ -430,6 +434,8 @@ pub(crate) struct ResolvedStyle<B: Brush> {
     pub(crate) font_variations: Resolved<FontVariation>,
     /// Font feature settings.
     pub(crate) font_features: Resolved<FontFeature>,
+    /// CSS `font-optical-sizing` (RINCH, rinch #3380); see [`Self::optical_size`].
+    pub(crate) font_optical_sizing: crate::style::FontOpticalSizing,
     /// Locale.
     pub(crate) locale: Option<Language>,
     /// Brush for rendering text.
@@ -463,6 +469,29 @@ pub(crate) struct ResolvedStyle<B: Brush> {
 }
 
 impl<B: Brush> ResolvedStyle<B> {
+    /// RINCH (rinch #3380): the optical size a face with an `opsz` axis is set to, the font size
+    /// in unscaled pixels (`scale` is the layout's), or `None` under
+    /// `font-optical-sizing: none`.
+    pub(crate) fn optical_size(&self, scale: f32) -> Option<f32> {
+        match self.font_optical_sizing {
+            crate::style::FontOpticalSizing::Auto => Some(self.font_size / scale),
+            crate::style::FontOpticalSizing::None => None,
+        }
+    }
+
+    /// RINCH (rinch #3380): `synthesis` with this style's optical size, see
+    /// [`fontique::Synthesis::with_optical_size`].
+    pub(crate) fn synthesis_for(
+        &self,
+        synthesis: fontique::Synthesis,
+        scale: f32,
+    ) -> fontique::Synthesis {
+        match self.optical_size(scale) {
+            Some(size) => synthesis.with_optical_size(size),
+            None => synthesis,
+        }
+    }
+
     /// Applies the specified property to this style.
     pub(crate) fn apply(&mut self, property: ResolvedProperty<B>) {
         use ResolvedProperty::*;
@@ -474,6 +503,7 @@ impl<B: Brush> ResolvedStyle<B> {
             FontWeight(value) => self.font_weight = value,
             FontVariations(value) => self.font_variations = value,
             FontFeatures(value) => self.font_features = value,
+            FontOpticalSizing(value) => self.font_optical_sizing = value,
             Locale(value) => self.locale = value,
             Brush(value) => self.brush = value,
             Underline(value) => self.underline.enabled = value,
@@ -508,6 +538,7 @@ impl<B: Brush> ResolvedStyle<B> {
             FontWeight(value) => self.font_weight == *value,
             FontVariations(value) => self.font_variations == *value,
             FontFeatures(value) => self.font_features == *value,
+            FontOpticalSizing(value) => self.font_optical_sizing == *value,
             Locale(value) => self.locale == *value,
             Brush(value) => self.brush == *value,
             Underline(value) => self.underline.enabled == *value,

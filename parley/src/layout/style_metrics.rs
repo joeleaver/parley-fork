@@ -107,6 +107,7 @@ pub(crate) fn resolve_style_metrics<B: Brush>(
     styles: &[ResolvedStyle<B>],
     shaped_text: &ShapedText,
     quantize: bool,
+    scale: f32,
     out: &mut Vec<StyleMetrics>,
 ) {
     out.clear();
@@ -116,6 +117,11 @@ pub(crate) fn resolve_style_metrics<B: Brush>(
 
     for (index, style) in styles.iter().enumerate() {
         let font_metrics = first_available_font(&mut query, rcx, style)
+            .map(|mut font| {
+                // RINCH (rinch #3380): at the style's optical size, as its text is shaped.
+                font.synthesis = style.synthesis_for(font.synthesis, scale);
+                font
+            })
             .and_then(|font| {
                 let variations = rcx.variations(style.font_variations).unwrap_or(&[]);
                 shaped_run_metrics(shaped_text, &font, style.font_size, variations)

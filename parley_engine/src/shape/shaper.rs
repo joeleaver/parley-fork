@@ -54,7 +54,7 @@ impl FontInstance {
         FontInstanceRef {
             data: &self.font.data,
             index: self.font.index,
-            synthesis: &self.synthesis,
+            synthesis: self.synthesis,
         }
     }
 }
@@ -67,7 +67,10 @@ pub struct FontInstanceRef<'a> {
     /// Index of the font in a collection, or 0 for a single font.
     pub index: u32,
     /// Font synthesis suggestions.
-    pub synthesis: &'a fontique::Synthesis,
+    ///
+    /// RINCH (rinch #3380): owned, not borrowed, so a selector can hand out a font's
+    /// suggestions with its style's optical size added (`Synthesis::with_optical_size`).
+    pub synthesis: fontique::Synthesis,
 }
 
 impl From<FontInstanceRef<'_>> for FontInstance {
@@ -78,7 +81,7 @@ impl From<FontInstanceRef<'_>> for FontInstance {
                 data: font.data.clone(),
                 index: font.index,
             },
-            synthesis: *font.synthesis,
+            synthesis: font.synthesis,
         }
     }
 }

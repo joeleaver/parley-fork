@@ -59,6 +59,23 @@ pub enum Hyphens {
     Auto,
 }
 
+/// CSS `font-optical-sizing` (RINCH, rinch #3380): whether a face's `opsz` axis follows the
+/// font size.
+///
+/// Under [`FontOpticalSizing::Auto`] (the initial value) a face with an `opsz` axis is shaped,
+/// measured and drawn at an optical size equal to the font size in unscaled (CSS) pixels, as
+/// CSS Fonts 4 §5.4 asks and Chrome does. A `font-variation-settings` that names `opsz`
+/// ([`StyleProperty::FontVariations`]) is applied after it and wins. A face without the axis is
+/// unaffected.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum FontOpticalSizing {
+    /// The optical size is the font size (the initial value).
+    #[default]
+    Auto,
+    /// The face's own default optical size.
+    None,
+}
+
 /// The height that this text takes up. The default is `MetricsRelative(1.0)`, which is the given
 /// font's preferred line height.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -255,6 +272,8 @@ pub enum StyleProperty<'a, B: Brush> {
     FontVariations(FontVariations<'a>),
     /// Font feature settings.
     FontFeatures(FontFeatures<'a>),
+    /// CSS `font-optical-sizing` (RINCH, rinch #3380).
+    FontOpticalSizing(FontOpticalSizing),
     /// Locale.
     Locale(Option<Language>),
     /// Brush for rendering text.
@@ -317,6 +336,8 @@ pub struct TextStyle<'family, 'settings, B: Brush> {
     pub font_variations: FontVariations<'settings>,
     /// Font feature settings.
     pub font_features: FontFeatures<'settings>,
+    /// CSS `font-optical-sizing` (RINCH, rinch #3380).
+    pub font_optical_sizing: FontOpticalSizing,
     /// Locale.
     pub locale: Option<Language>,
     /// Brush for rendering text.
@@ -379,6 +400,7 @@ impl<B: Brush> Default for TextStyle<'static, 'static, B> {
             font_style: FontStyle::default(),
             font_weight: FontWeight::default(),
             font_variations: FontVariations::empty(),
+            font_optical_sizing: FontOpticalSizing::default(),
             font_features: FontFeatures::empty(),
             locale: None,
             brush: B::default(),
@@ -486,6 +508,12 @@ impl<B: Brush> From<LineBreak> for StyleProperty<'_, B> {
 impl<B: Brush> From<OverflowWrap> for StyleProperty<'_, B> {
     fn from(value: OverflowWrap) -> Self {
         StyleProperty::OverflowWrap(value)
+    }
+}
+
+impl<B: Brush> From<FontOpticalSizing> for StyleProperty<'_, B> {
+    fn from(value: FontOpticalSizing) -> Self {
+        StyleProperty::FontOpticalSizing(value)
     }
 }
 

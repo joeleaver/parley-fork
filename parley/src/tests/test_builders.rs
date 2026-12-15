@@ -14,10 +14,10 @@ use super::utils::{
     fonts::{FONT_FAMILY_LIST, create_font_context},
 };
 use crate::{
-    BaseDirection, BreakReason, FontContext, FontFamily, FontFeatures, FontVariations, Hyphens,
-    Layout, LayoutContext, LineBreak, LineHeight, OverflowWrap, RangedBuilder, StyleProperty,
-    StyleRunBuilder, TextStyle, TextWrapMode, TreeBuilder, VerticalAlign, WhiteSpaceCollapse,
-    WordBreak,
+    BaseDirection, BreakReason, FontContext, FontFamily, FontFeatures, FontOpticalSizing,
+    FontVariations, Hyphens, Layout, LayoutContext, LineBreak, LineHeight, OverflowWrap,
+    RangedBuilder, StyleProperty, StyleRunBuilder, TextStyle, TextWrapMode, TreeBuilder,
+    VerticalAlign, WhiteSpaceCollapse, WordBreak,
 };
 
 /// Set of options for [`build_layout_with_ranged`].
@@ -215,6 +215,7 @@ fn create_root_style() -> TextStyle<'static, 'static, ColorBrush> {
         font_weight: FontWeight::BOLD,
         font_variations: FontVariations::empty(), // TODO: Set a non-default value
         font_features: FontFeatures::empty(),     // TODO: Set a non-default value
+        font_optical_sizing: FontOpticalSizing::None,
         locale: Some("en-US".parse().unwrap()),
         brush: ColorBrush::new(palette::css::GREEN),
         has_underline: true,
@@ -252,6 +253,7 @@ fn set_root_style(rb: &mut RangedBuilder<'_, ColorBrush>) {
     rb.push_default(StyleProperty::FontWeight(FontWeight::BOLD));
     rb.push_default(FontVariations::empty());
     rb.push_default(FontFeatures::empty());
+    rb.push_default(FontOpticalSizing::None);
     rb.push_default(StyleProperty::Locale(Some("en-US".parse().unwrap())));
     rb.push_default(StyleProperty::Brush(ColorBrush::new(palette::css::GREEN)));
     rb.push_default(StyleProperty::Underline(true));
