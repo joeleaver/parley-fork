@@ -216,3 +216,48 @@ fn the_aspect_is_read_at_the_authors_variations() {
         [(17.140625, vec![8.5703125])]
     );
 }
+
+const INK: &[u8] = include_bytes!("assets/RinchInkTest.ttf");
+const MISS: &[u8] = include_bytes!("assets/RinchInkTestCcmp.ttf");
+
+/// The size of `text` at 20px in `family` (one of the ink faces) under `adjust`.
+fn ink_size(family: &str, text: &str, adjust: FontSizeAdjust) -> f32 {
+    let mut fcx = create_font_context();
+    for face in [INK, MISS] {
+        fcx.collection
+            .register_fonts(peniko::Blob::new(std::sync::Arc::new(face)), None);
+    }
+    let root = TextStyle {
+        font_family: FontFamily::from(family),
+        font_size: 20.,
+        font_size_adjust: Some(adjust),
+        ..TextStyle::default()
+    };
+    let mut lcx: LayoutContext<ColorBrush> = LayoutContext::new();
+    let mut builder = lcx.tree_builder(&mut fcx, 1., false, &root);
+    builder.push_text(text);
+    let (mut layout, _) = builder.build();
+    layout.break_all_lines(None);
+    let sizes: Vec<f32> = runs(&layout).into_iter().map(|(size, _)| size).collect();
+    assert_eq!(sizes.len(), 1, "{family}: one run");
+    sizes[0]
+}
+
+/// RINCH (rinch #3717): a metric the face lacks, as Chrome 159 sizes the text. A face with no
+/// `x`, `H`, `0` or `水` at 20px: `0.6` is 15px (the x-height is the 800-unit ascent),
+/// `cap-height 0.9` 22.5px (the ascent), `ch-width 0.5` 20px (`0.5`), `ic-width 0.9` and
+/// `ic-height 0.9` 18px (`1`). A face whose `x` has no outline: `0.6` is 12px (`1`), where the
+/// face with no `x` takes the ascent.
+#[test]
+fn a_missing_metric_takes_chromes_fallback() {
+    let miss = "Rinch Ink Test Ccmp";
+    assert_eq!(ink_size(miss, "aei", FontSizeAdjust::ExHeight(0.6)), 15.);
+    assert_eq!(ink_size(miss, "aei", FontSizeAdjust::CapHeight(0.9)), 22.5);
+    assert_eq!(ink_size(miss, "aei", FontSizeAdjust::ChWidth(0.5)), 20.);
+    assert_eq!(ink_size(miss, "aei", FontSizeAdjust::IcWidth(0.9)), 18.);
+    assert_eq!(ink_size(miss, "aei", FontSizeAdjust::IcHeight(0.9)), 18.);
+    assert_eq!(
+        ink_size("Rinch Ink Test", "AB", FontSizeAdjust::ExHeight(0.6)),
+        12.
+    );
+}
