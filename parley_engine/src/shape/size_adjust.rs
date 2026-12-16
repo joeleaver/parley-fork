@@ -333,8 +333,8 @@ pub fn freetype_advance(units: f32, units_per_em: u16, size: f32) -> f32 {
     let set = i64::from((size * 64.0) as i32);
     let upem = i64::from(units_per_em);
     let scale = (set * 65536 + upem / 2) / upem;
-    let units = units.round() as i64;
-    let product = units * scale;
+    // In `i128`: neither factor is bounded by a font that a fuzzer wrote.
+    let product = i128::from(units.round() as i64) * i128::from(scale);
     let linear = if product >= 0 {
         (product + 32) / 64
     } else {
