@@ -216,6 +216,7 @@ fn create_root_style() -> TextStyle<'static, 'static, ColorBrush> {
         font_variations: FontVariations::empty(), // TODO: Set a non-default value
         font_features: FontFeatures::empty(),     // TODO: Set a non-default value
         font_optical_sizing: FontOpticalSizing::None,
+        font_size_adjust: None,
         locale: Some("en-US".parse().unwrap()),
         brush: ColorBrush::new(palette::css::GREEN),
         has_underline: true,
@@ -254,6 +255,7 @@ fn set_root_style(rb: &mut RangedBuilder<'_, ColorBrush>) {
     rb.push_default(FontVariations::empty());
     rb.push_default(FontFeatures::empty());
     rb.push_default(FontOpticalSizing::None);
+    rb.push_default(StyleProperty::FontSizeAdjust(None));
     rb.push_default(StyleProperty::Locale(Some("en-US".parse().unwrap())));
     rb.push_default(StyleProperty::Brush(ColorBrush::new(palette::css::GREEN)));
     rb.push_default(StyleProperty::Underline(true));

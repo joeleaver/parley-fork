@@ -120,11 +120,13 @@ pub(crate) fn resolve_style_metrics<B: Brush>(
     for (index, style) in styles.iter().enumerate() {
         let font_metrics = first_available_font(&mut query, rcx, style)
             .map(|mut font| {
-                // RINCH (rinch #3380): at the style's optical size, as its text is shaped.
-                font.synthesis = style.synthesis_for(font.synthesis, scale);
-                font
+                // RINCH (rinch #3380, #3700): at the size and optical size its text in this font
+                // is shaped at, which a `font-size-adjust` sets.
+                let (synthesis, size) = style.font_at(&font, scale);
+                font.synthesis = synthesis;
+                (font, size)
             })
-            .and_then(|font| {
+            .and_then(|(font, size)| {
                 let variations = rcx.variations(style.font_variations).unwrap_or(&[]);
                 shaped_run_metrics(
                     rcx,
@@ -132,10 +134,10 @@ pub(crate) fn resolve_style_metrics<B: Brush>(
                     char_style_indices,
                     shaped_text,
                     &font,
-                    style.font_size,
+                    size,
                     variations,
                 )
-                .or_else(|| FontMetrics::from_font_instance(&font, style.font_size, variations))
+                .or_else(|| FontMetrics::from_font_instance(&font, size, variations))
             })
             .unwrap_or_else(|| FontMetrics::fallback(style.font_size));
 

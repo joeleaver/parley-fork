@@ -275,7 +275,7 @@ fn shape_segment(
     }));
 
     // Shape a run of the segment with a single font, appending it to `shaped_text`.
-    let mut shape_run = |font: &FontInstance, range: TextRange| {
+    let mut shape_run = |font: &FontInstance, range: TextRange, options: &ShapeOptions<'_>| {
         // TODO: How do we want to handle errors like this?
         let font_ref =
             harfrust::FontRef::from_index(font.font.data.as_ref(), font.font.index).unwrap();
@@ -490,18 +490,49 @@ fn shape_segment(
             run_range.byte_range.end = byte_end;
             run_range.char_range.end = char_end;
         } else {
+            // Owned first: the selector is asked for the previous run's size below.
+            let font: FontInstance = font.into();
             if let Some((run_font, run_range)) = run.take() {
                 // The font changed: shape the previous run.
-                shape_run(&run_font, run_range);
+                let options = run_options(
+                    select_font,
+                    options,
+                    &run_font,
+                    char_style_indices[run_range.char_range.start],
+                );
+                shape_run(&run_font, run_range, &options);
             }
-            run = Some((font.into(), grapheme));
+            run = Some((font, grapheme));
         }
     }
     if let Some((run_font, run_range)) = run {
-        shape_run(&run_font, run_range);
+        let options = run_options(
+            select_font,
+            options,
+            &run_font,
+            char_style_indices[run_range.char_range.start],
+        );
+        shape_run(&run_font, run_range, &options);
     }
 
     Ok(())
+}
+
+/// RINCH (rinch #3700): `options` with the size a run of `font` over `range` is shaped at
+/// ([`FontSelector::font_size`]).
+#[inline]
+fn run_options<'a>(
+    select_font: &mut impl FontSelector,
+    options: &ShapeOptions<'a>,
+    font: &FontInstance,
+    style_index: u16,
+) -> ShapeOptions<'a> {
+    ShapeOptions {
+        font_size: select_font.font_size(options, font, style_index),
+        language: options.language,
+        features: options.features,
+        variations: options.variations,
+    }
 }
 
 #[inline]
@@ -548,4 +579,18 @@ pub trait FontSelector {
         options: &ShapeOptions<'_>,
         cluster: &mut CharCluster,
     ) -> Option<FontInstanceRef<'_>>;
+
+    /// RINCH (rinch #3700): the size to shape a run in `font` at, a font [`Self::select_font`]
+    /// returned; `style_index` is the run's first character's. The item's
+    /// [`ShapeOptions::font_size`] by default; a selector implementing CSS `font-size-adjust`
+    /// answers each font's own adjusted size.
+    fn font_size(
+        &mut self,
+        options: &ShapeOptions<'_>,
+        font: &FontInstance,
+        style_index: u16,
+    ) -> f32 {
+        let _ = (font, style_index);
+        options.font_size
+    }
 }

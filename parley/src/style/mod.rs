@@ -21,6 +21,8 @@ pub use font::{
 };
 pub use fontique::Language;
 pub use parlance::{LineBreak, OverflowWrap, TextWrapMode, WordBreak};
+/// RINCH (rinch #3700): CSS `font-size-adjust`, see [`TextStyle::font_size_adjust`].
+pub use parley_engine::FontSizeAdjust;
 pub use styleset::StyleSet;
 
 use crate::util::nearly_eq;
@@ -274,6 +276,8 @@ pub enum StyleProperty<'a, B: Brush> {
     FontFeatures(FontFeatures<'a>),
     /// CSS `font-optical-sizing` (RINCH, rinch #3380).
     FontOpticalSizing(FontOpticalSizing),
+    /// CSS `font-size-adjust` (RINCH, rinch #3700); see [`TextStyle::font_size_adjust`].
+    FontSizeAdjust(Option<FontSizeAdjust>),
     /// Locale.
     Locale(Option<Language>),
     /// Brush for rendering text.
@@ -338,6 +342,12 @@ pub struct TextStyle<'family, 'settings, B: Brush> {
     pub font_features: FontFeatures<'settings>,
     /// CSS `font-optical-sizing` (RINCH, rinch #3380).
     pub font_optical_sizing: FontOpticalSizing,
+    /// CSS `font-size-adjust` (RINCH, rinch #3700): `None` (the initial value) shapes text at
+    /// [`Self::font_size`]; `Some` shapes each font, fallback fonts included, at the size that
+    /// holds its own metric at the given fraction of the font size
+    /// ([`FontSizeAdjust::used_size`]), and a `line-height: normal` line grows with it. A
+    /// [`LineHeight::FontSizeRelative`] stays relative to [`Self::font_size`].
+    pub font_size_adjust: Option<FontSizeAdjust>,
     /// Locale.
     pub locale: Option<Language>,
     /// Brush for rendering text.
@@ -401,6 +411,7 @@ impl<B: Brush> Default for TextStyle<'static, 'static, B> {
             font_weight: FontWeight::default(),
             font_variations: FontVariations::empty(),
             font_optical_sizing: FontOpticalSizing::default(),
+            font_size_adjust: None,
             font_features: FontFeatures::empty(),
             locale: None,
             brush: B::default(),
@@ -508,6 +519,12 @@ impl<B: Brush> From<LineBreak> for StyleProperty<'_, B> {
 impl<B: Brush> From<OverflowWrap> for StyleProperty<'_, B> {
     fn from(value: OverflowWrap) -> Self {
         StyleProperty::OverflowWrap(value)
+    }
+}
+
+impl<B: Brush> From<Option<FontSizeAdjust>> for StyleProperty<'_, B> {
+    fn from(value: Option<FontSizeAdjust>) -> Self {
+        StyleProperty::FontSizeAdjust(value)
     }
 }
 

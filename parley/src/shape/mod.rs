@@ -159,7 +159,10 @@ pub(crate) fn shape_text<'a, B: Brush>(
                 let style_index = char_style_indices[char_index];
                 if style_index != item_style_index {
                     let style = &styles[usize::from(style_index)];
+                    // RINCH (rinch #3700): a `font-size-adjust` sets the size each font of the
+                    // item is shaped at, from the item's size (`FontSelector::font_size`).
                     split = !nearly_eq(style.font_size, item_style.font_size)
+                        || style.font_size_adjust != item_style.font_size_adjust
                         || style.locale != item_style.locale
                         || style.font_variations != item_style.font_variations
                         || style.font_features != item_style.font_features
@@ -325,6 +328,11 @@ struct FontSelector<'a, 'b, B: Brush> {
     /// The font to use if [`Self::query`] doesn't return any font.
     last_resort_font: LastResortFont,
 
+    /// RINCH (rinch #3700): the fonts selected under a `font-size-adjust`, each with the size it
+    /// is used at, for [`parley_engine::FontSelector::font_size`]. Few: one per font and size
+    /// in the text.
+    adjusted: Vec<AdjustedFont>,
+
     analysis_data_sources: &'a AnalysisDataSources,
 }
 
@@ -352,6 +360,7 @@ impl<'a, 'b, B: Brush> FontSelector<'a, 'b, B> {
             scale,
             query_yields_font: None,
             last_resort_font: LastResortFont::Unresolved,
+            adjusted: Vec::new(),
 
             analysis_data_sources,
         }
@@ -448,8 +457,9 @@ impl<'a, 'b, B: Brush> parley_engine::FontSelector for FontSelector<'a, 'b, B> {
 
             let style = &self.styles[usize::from(self.style_index)];
             return if let LastResortFont::Resolved(ref font) = self.last_resort_font {
+                let synthesis = adjusted_synthesis(&mut self.adjusted, style, font, self.scale);
                 let mut font = font.as_ref();
-                font.synthesis = style.synthesis_for(font.synthesis, self.scale);
+                font.synthesis = synthesis;
                 Some(font)
             } else {
                 None
@@ -495,13 +505,99 @@ impl<'a, 'b, B: Brush> parley_engine::FontSelector for FontSelector<'a, 'b, B> {
 
         let style = &self.styles[usize::from(self.style_index)];
         let scale = self.scale;
-        selected_font.map(|font| FontInstanceRef {
-            data: &font.blob,
-            index: font.index,
-            // RINCH (rinch #3380): with the style's optical size, if the font has the axis.
-            synthesis: style.synthesis_for(font.synthesis, scale),
+        let adjusted = &mut self.adjusted;
+        selected_font.map(|font| {
+            // RINCH (rinch #3380, #3700): with the style's optical size, if the font has the
+            // axis: the size this font is used at.
+            let synthesis = match style.font_size_adjust {
+                None => style.synthesis_for(font.synthesis, scale),
+                Some(_) => {
+                    let instance = FontInstance {
+                        font: FontData {
+                            data: font.blob.clone(),
+                            index: font.index,
+                        },
+                        synthesis: font.synthesis,
+                    };
+                    adjusted_synthesis(adjusted, style, &instance, scale)
+                }
+            };
+            FontInstanceRef {
+                data: &font.blob,
+                index: font.index,
+                synthesis,
+            }
         })
     }
+
+    fn font_size(
+        &mut self,
+        options: &ShapeOptions<'_>,
+        font: &FontInstance,
+        style_index: u16,
+    ) -> f32 {
+        let style = &self.styles[usize::from(style_index)];
+        let Some(adjust) = style.font_size_adjust else {
+            return options.font_size;
+        };
+        self.adjusted
+            .iter()
+            .find(|a| {
+                a.adjust == adjust
+                    && a.font_size.to_bits() == style.font_size.to_bits()
+                    && a.optical_sizing == style.font_optical_sizing
+                    && a.font.font.index == font.font.index
+                    && a.font.font.data.id() == font.font.data.id()
+                    && a.synthesis == font.synthesis
+            })
+            .map_or(options.font_size, |a| a.used_size)
+    }
+}
+
+/// RINCH (rinch #3700): a font selected under a `font-size-adjust`, and the size it is used at.
+struct AdjustedFont {
+    /// The font, with the synthesis its face was matched with.
+    font: FontInstance,
+    /// The style's computed font size, in layout units.
+    font_size: f32,
+    adjust: crate::FontSizeAdjust,
+    optical_sizing: crate::FontOpticalSizing,
+    /// The synthesis the font is shaped with ([`ResolvedStyle::font_at`]).
+    synthesis: fontique::Synthesis,
+    /// The size the font is used at, in layout units.
+    used_size: f32,
+}
+
+/// RINCH (rinch #3700): the synthesis `font` is shaped with in `style` ([`ResolvedStyle::font_at`]),
+/// recording the size it is used at in `adjusted` (computed once per font and size).
+fn adjusted_synthesis<B: Brush>(
+    adjusted: &mut Vec<AdjustedFont>,
+    style: &ResolvedStyle<B>,
+    font: &FontInstance,
+    scale: f32,
+) -> fontique::Synthesis {
+    let Some(adjust) = style.font_size_adjust else {
+        return style.synthesis_for(font.synthesis, scale);
+    };
+    let found = adjusted.iter().find(|a| {
+        a.adjust == adjust
+            && a.font_size.to_bits() == style.font_size.to_bits()
+            && a.optical_sizing == style.font_optical_sizing
+            && a.font == *font
+    });
+    if let Some(found) = found {
+        return found.synthesis;
+    }
+    let (synthesis, used_size) = style.font_at(font, scale);
+    adjusted.push(AdjustedFont {
+        font: font.clone(),
+        font_size: style.font_size,
+        adjust,
+        optical_sizing: style.font_optical_sizing,
+        synthesis,
+        used_size,
+    });
+    synthesis
 }
 
 /// Just query for any generic family's font from the font collection.

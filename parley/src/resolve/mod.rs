@@ -149,6 +149,7 @@ impl ResolveContext {
             StyleProperty::FontVariations(value) => FontVariations(self.resolve_variations(value)),
             StyleProperty::FontFeatures(value) => FontFeatures(self.resolve_features(value)),
             StyleProperty::FontOpticalSizing(value) => FontOpticalSizing(*value),
+            StyleProperty::FontSizeAdjust(value) => FontSizeAdjust(*value),
             StyleProperty::Locale(value) => Locale(*value),
             StyleProperty::Brush(value) => Brush(value.clone()),
             StyleProperty::Underline(value) => Underline(*value),
@@ -191,6 +192,7 @@ impl ResolveContext {
             font_variations: self.resolve_variations(&raw_style.font_variations),
             font_features: self.resolve_features(&raw_style.font_features),
             font_optical_sizing: raw_style.font_optical_sizing,
+            font_size_adjust: raw_style.font_size_adjust,
             locale: raw_style.locale,
             brush: raw_style.brush.clone(),
             underline: ResolvedDecoration {
@@ -370,6 +372,8 @@ pub(crate) enum ResolvedProperty<B: Brush> {
     FontFeatures(Resolved<FontFeature>),
     /// CSS `font-optical-sizing` (RINCH, rinch #3380).
     FontOpticalSizing(crate::style::FontOpticalSizing),
+    /// CSS `font-size-adjust` (RINCH, rinch #3700).
+    FontSizeAdjust(Option<crate::style::FontSizeAdjust>),
     /// Locale.
     Locale(Option<Language>),
     /// Brush for rendering text.
@@ -436,6 +440,8 @@ pub(crate) struct ResolvedStyle<B: Brush> {
     pub(crate) font_features: Resolved<FontFeature>,
     /// CSS `font-optical-sizing` (RINCH, rinch #3380); see [`Self::optical_size`].
     pub(crate) font_optical_sizing: crate::style::FontOpticalSizing,
+    /// CSS `font-size-adjust` (RINCH, rinch #3700); see [`Self::font_at`].
+    pub(crate) font_size_adjust: Option<crate::style::FontSizeAdjust>,
     /// Locale.
     pub(crate) locale: Option<Language>,
     /// Brush for rendering text.
@@ -492,6 +498,29 @@ impl<B: Brush> ResolvedStyle<B> {
         }
     }
 
+    /// RINCH (rinch #3700): the size `font` (its synthesis the one its face was matched with)
+    /// is used at in this style, and its synthesis with the optical size of that size
+    /// ([`Self::synthesis_for`]): the style's font size, or under a `font-size-adjust` the
+    /// size that adjusts this font on its own aspect ([`crate::FontSizeAdjust::used_size`]).
+    /// `scale` is the layout's.
+    pub(crate) fn font_at(
+        &self,
+        font: &parley_engine::FontInstance,
+        scale: f32,
+    ) -> (fontique::Synthesis, f32) {
+        let Some(adjust) = self.font_size_adjust else {
+            return (self.synthesis_for(font.synthesis, scale), self.font_size);
+        };
+        let optical = self.font_optical_sizing == crate::style::FontOpticalSizing::Auto;
+        let used = adjust.used_size(font, self.font_size / scale, scale, optical);
+        let synthesis = if optical {
+            font.synthesis.with_optical_size(used)
+        } else {
+            font.synthesis
+        };
+        (synthesis, used * scale)
+    }
+
     /// Applies the specified property to this style.
     pub(crate) fn apply(&mut self, property: ResolvedProperty<B>) {
         use ResolvedProperty::*;
@@ -504,6 +533,7 @@ impl<B: Brush> ResolvedStyle<B> {
             FontVariations(value) => self.font_variations = value,
             FontFeatures(value) => self.font_features = value,
             FontOpticalSizing(value) => self.font_optical_sizing = value,
+            FontSizeAdjust(value) => self.font_size_adjust = value,
             Locale(value) => self.locale = value,
             Brush(value) => self.brush = value,
             Underline(value) => self.underline.enabled = value,
@@ -539,6 +569,7 @@ impl<B: Brush> ResolvedStyle<B> {
             FontVariations(value) => self.font_variations == *value,
             FontFeatures(value) => self.font_features == *value,
             FontOpticalSizing(value) => self.font_optical_sizing == *value,
+            FontSizeAdjust(value) => self.font_size_adjust == *value,
             Locale(value) => self.locale == *value,
             Brush(value) => self.brush == *value,
             Underline(value) => self.underline.enabled == *value,
@@ -569,7 +600,13 @@ impl<B: Brush> ResolvedStyle<B> {
             brush: self.brush.clone(),
             underline: self.underline.as_layout_decoration(&self.brush),
             strikethrough: self.strikethrough.as_layout_decoration(&self.brush),
-            line_height: self.line_height,
+            // RINCH (rinch #3700): a line height relative to the font size is relative to this
+            // style's own (computed) size, not the size a run of it is shaped at, which a
+            // `font-size-adjust` sets per font.
+            line_height: match self.line_height {
+                LineHeight::FontSizeRelative(value) => LineHeight::Absolute(value * self.font_size),
+                line_height => line_height,
+            },
             vertical_align: self.vertical_align,
             overflow_wrap: self.overflow_wrap,
             text_wrap_mode: self.text_wrap_mode,
