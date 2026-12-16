@@ -44,6 +44,8 @@ pub struct LayoutContext<B: Brush = [u8; 4]> {
     /// Style index for each character, parallel to [`Analysis::char_info`].
     pub(crate) char_style_indices: Vec<u16>,
     pub(crate) scx: Shaper,
+    /// RINCH (rinch #3781): the used sizes `font-size-adjust` gave, kept across layouts.
+    pub(crate) used_sizes: parley_engine::UsedSizes,
 
     // Unicode analysis data sources (provided by icu)
     pub(crate) analysis_data_sources: AnalysisDataSources,
@@ -67,7 +69,15 @@ impl<B: Brush> LayoutContext<B> {
             char_style_indices: vec![],
             analysis_data_sources: AnalysisDataSources::new(),
             scx: Shaper::default(),
+            used_sizes: parley_engine::UsedSizes::default(),
         }
+    }
+
+    /// RINCH (rinch #3781): the used sizes `font-size-adjust` searched for in this context's
+    /// layouts (their shaping and their line metrics) since the last call; the context answers a
+    /// repeated one from the answers it keeps ([`parley_engine::UsedSizes`]).
+    pub fn take_size_adjust_searches(&mut self) -> u64 {
+        self.used_sizes.take_searches()
     }
 
     fn resolve_style_set(

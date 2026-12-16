@@ -104,6 +104,7 @@ pub(crate) struct StyleMetrics {
 /// same size and variation location); `char_style_indices` maps its characters to `styles`.
 pub(crate) fn resolve_style_metrics<B: Brush>(
     rcx: &ResolveContext,
+    used_sizes: &mut parley_engine::UsedSizes,
     fcx: &mut FontContext,
     styles: &[ResolvedStyle<B>],
     char_style_indices: &[u16],
@@ -123,7 +124,7 @@ pub(crate) fn resolve_style_metrics<B: Brush>(
             .map(|mut font| {
                 // RINCH (rinch #3380, #3700): at the size and optical size its text in this font
                 // is shaped at, which a `font-size-adjust` sets.
-                let (synthesis, size) = style.font_at(&font, variations, scale);
+                let (synthesis, size) = style.font_at(used_sizes, &font, variations, scale);
                 font.synthesis = synthesis;
                 (font, size)
             })

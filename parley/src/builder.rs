@@ -434,6 +434,7 @@ fn build_into_layout<B: Brush>(
             &lcx.analysis,
             &lcx.char_style_indices,
             &mut lcx.scx,
+            &mut lcx.used_sizes,
             text,
             layout,
             &lcx.analysis_data_sources,
@@ -448,6 +449,7 @@ fn build_into_layout<B: Brush>(
     // After shaping, so that the metrics of fonts used for shaping can be reused.
     crate::layout::style_metrics::resolve_style_metrics(
         &lcx.rcx,
+        &mut lcx.used_sizes,
         fcx,
         &lcx.style_table,
         &lcx.char_style_indices,

@@ -204,6 +204,8 @@ fn the_used_size_is_in_unscaled_pixels() {
     );
 }
 
+/// An `"opsz" 72` makes the x-height 0.7, so `ex-height 0.6` gives 12 / 0.7 = 17.142857px: 17.14
+/// in Chrome's hundredths, 17.125px in whole 1/64 px, the size Chrome 159 draws (rinch #3782).
 #[test]
 fn the_aspect_is_read_at_the_authors_variations() {
     let opsz = [FontVariation::new(crate::setting::Tag::new(b"opsz"), 72.)];
@@ -211,10 +213,7 @@ fn the_aspect_is_read_at_the_authors_variations() {
         variations: &opsz,
         ..Case::default()
     };
-    assert_eq!(
-        runs(&layout("x", &case, None)),
-        [(17.140625, vec![8.5703125])]
-    );
+    assert_eq!(runs(&layout("x", &case, None)), [(17.125, vec![8.5625])]);
 }
 
 const INK: &[u8] = include_bytes!("assets/RinchInkTest.ttf");
@@ -260,4 +259,138 @@ fn a_missing_metric_takes_chromes_fallback() {
         ink_size("Rinch Ink Test", "AB", FontSizeAdjust::ExHeight(0.6)),
         12.
     );
+}
+
+/// rinch #3782: the used size is three steps from the computed size, each reading the aspect at
+/// the optical size of the step before, not the fixed point. The axis face's `0` is 400 units at
+/// `opsz` 8 and 800 at 72, so its aspect moves fast with the size. Chrome 159 at 20px draws a
+/// hundred `x`s 1296.890625px wide under `ch-width 0.659` (a used size of 25.9375px; the steps
+/// are 27.73, 25.17 and 25.94, the fixed point 25.78, where Chrome's `10ch` would be 131.8 and
+/// is 132.796875), and 1041.40625px under `ch-width 0.5` (20.828125px, the fixed point
+/// 20.8125).
+#[test]
+fn the_used_size_is_three_steps_from_the_computed_size() {
+    for (factor, used) in [(0.659, 25.9375), (0.5, 20.828125)] {
+        let case = Case {
+            adjust: Some(FontSizeAdjust::ChWidth(factor)),
+            ..Case::default()
+        };
+        let runs = runs(&layout("xx", &case, None));
+        assert_eq!(runs, [(used, vec![used / 2.; 2])], "ch-width {factor}");
+    }
+}
+
+// RINCH (rinch #3781): the used sizes a context keeps across layouts.
+
+fn axis_data() -> linebender_resource_handle::FontData {
+    linebender_resource_handle::FontData::new(peniko::Blob::new(std::sync::Arc::new(AXIS)), 0)
+}
+
+/// Every layout of one context under one adjustment, font and size finds the used size once:
+/// the first layout's search answers the second's shaping and both layouts' line metrics.
+#[test]
+fn layouts_of_one_context_search_once() {
+    let mut fcx = create_font_context();
+    fcx.collection
+        .register_fonts(peniko::Blob::new(std::sync::Arc::new(AXIS)), None);
+    let root = TextStyle {
+        font_family: FontFamily::from(Case::default().family),
+        font_size: 20.,
+        font_size_adjust: Some(FontSizeAdjust::ChWidth(0.659)),
+        ..TextStyle::default()
+    };
+    let mut lcx: LayoutContext<ColorBrush> = LayoutContext::new();
+    let mut searches = Vec::new();
+    for text in ["xx", "x x x"] {
+        let mut builder = lcx.tree_builder(&mut fcx, 1., true, &root);
+        builder.push_text(text);
+        let (mut layout, _) = builder.build();
+        layout.break_all_lines(None);
+        assert_eq!(runs(&layout)[0].0, 25.9375);
+        searches.push(lcx.take_size_adjust_searches());
+    }
+    assert_eq!(searches, [1, 0]);
+}
+
+#[test]
+fn a_repeated_question_is_answered_without_a_search() {
+    let font = axis_data();
+    let adjust = FontSizeAdjust::ChWidth(0.659);
+    let mut sizes = parley_engine::UsedSizes::default();
+    let ask = |sizes: &mut parley_engine::UsedSizes, size: f32| {
+        sizes.used_size(
+            adjust,
+            &font,
+            fontique::Synthesis::default(),
+            &[],
+            size,
+            1.0,
+            true,
+        )
+    };
+    let first = ask(&mut sizes, 20.0);
+    assert_eq!(
+        first,
+        adjust.used_size(&font, fontique::Synthesis::default(), &[], 20.0, 1.0, true)
+    );
+    assert_eq!(ask(&mut sizes, 20.0), first);
+    assert_eq!(sizes.take_searches(), 1);
+    // Another size, another adjustment, another device scale: each its own search.
+    ask(&mut sizes, 21.0);
+    let other = FontSizeAdjust::ExHeight(0.659);
+    sizes.used_size(
+        other,
+        &font,
+        fontique::Synthesis::default(),
+        &[],
+        20.0,
+        1.0,
+        true,
+    );
+    sizes.used_size(
+        adjust,
+        &font,
+        fontique::Synthesis::default(),
+        &[],
+        20.0,
+        2.0,
+        true,
+    );
+    sizes.used_size(
+        adjust,
+        &font,
+        fontique::Synthesis::default(),
+        &[],
+        20.0,
+        1.0,
+        false,
+    );
+    assert_eq!(sizes.take_searches(), 4);
+}
+
+#[test]
+fn the_least_recently_used_goes_first() {
+    let font = axis_data();
+    let adjust = FontSizeAdjust::ChWidth(0.6);
+    let mut sizes = parley_engine::UsedSizes::default();
+    let mut ask = |size: f32| {
+        sizes.used_size(
+            adjust,
+            &font,
+            fontique::Synthesis::default(),
+            &[],
+            size,
+            1.0,
+            true,
+        );
+        sizes.take_searches()
+    };
+    for i in 0..parley_engine::UsedSizes::CAPACITY {
+        assert_eq!(ask(10.0 + i as f32), 1);
+    }
+    // 10px is used again, so 11px is now the least recently used.
+    assert_eq!(ask(10.0), 0);
+    assert_eq!(ask(100.0), 1);
+    assert_eq!(ask(10.0), 0);
+    assert_eq!(ask(11.0), 1);
 }
