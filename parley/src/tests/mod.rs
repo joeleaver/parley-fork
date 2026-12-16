@@ -4,6 +4,7 @@
 mod test_analysis;
 mod test_break_fit_range;
 mod test_builders;
+mod test_font_size_adjust;
 mod test_inline_box_bidi;
 mod test_ligature_break;
 mod test_line_edge_caret;
