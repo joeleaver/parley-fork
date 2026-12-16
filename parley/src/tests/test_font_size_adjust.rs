@@ -394,3 +394,84 @@ fn the_least_recently_used_goes_first() {
     assert_eq!(ask(10.0), 0);
     assert_eq!(ask(11.0), 1);
 }
+
+// RINCH (rinch #3833, #3834): Chrome 159's sizes, measured on the axis face with one `FontFace`
+// per case (Parley Fork item 31 has the case matrix and the counts).
+
+/// The axis face's synthesis, which knows the face has an `opsz` axis.
+fn axis_synthesis() -> fontique::Synthesis {
+    let mut fcx = create_font_context();
+    fcx.collection
+        .register_fonts(peniko::Blob::new(std::sync::Arc::new(AXIS)), None);
+    let family = fcx.collection.family_by_name("Rinch Axis Test").unwrap();
+    family.fonts()[0].synthesis(
+        fontique::FontWidth::NORMAL,
+        fontique::FontStyle::Normal,
+        fontique::FontWeight::NORMAL,
+    )
+}
+
+/// `adjust`'s used size on the axis face at `size` CSS px.
+fn used(adjust: FontSizeAdjust, size: f32, optical: bool) -> parley_engine::UsedSize {
+    adjust.used_size(&axis_data(), axis_synthesis(), &[], size, 1.0, optical)
+}
+
+/// rinch #3834: an advance is `FreeType`'s linear advance, at the size `FreeType` is set to and
+/// rounded as it rounds, so under `font-optical-sizing: none` (where the aspect moves only with
+/// that rounding) the steps still move the size. Chrome 159 at 20px draws `ch-width 0.6625` at
+/// 33.125px and `0.65` at 32.484375px, and at 16px `ch-width 0.50625` under `auto` at 17.625px;
+/// an advance read unrounded over the effective size gave 33.109375, 32.5 and 17.640625.
+#[test]
+fn an_advance_is_freetypes_linear_advance() {
+    for (factor, size, optical, chrome) in [
+        (0.6625, 20.0, false, 33.125),
+        (0.65, 20.0, false, 32.484375),
+        (0.50625, 16.0, true, 17.625),
+    ] {
+        let adjust = FontSizeAdjust::ChWidth(factor);
+        assert_eq!(
+            used(adjust, size, optical).size,
+            chrome,
+            "ch-width {factor} at {size}px, optical sizing {optical}"
+        );
+    }
+    // 400 units of 1000 at 25.9375px: a scale of 108790 (16.16), an advance of 679938 / 65536.
+    assert_eq!(
+        crate::style::freetype_advance(400.0, 1000, 25.94),
+        679_938.0 / 65_536.0
+    );
+}
+
+/// rinch #3834: a search makes its fonts as Chrome's caches keep them, by effective size in
+/// truncated hundredths, and a font found again keeps the size that made it. At 20px under
+/// `none` Chrome draws `ch-width 0.64375` at 32.171875px, where three steps that make every font
+/// anew give 32.1875.
+#[test]
+fn a_font_found_again_is_the_one_made_first() {
+    let found = used(FontSizeAdjust::ChWidth(0.64375), 20.0, false);
+    assert_eq!(found.size, 32.171875);
+    assert_eq!(found.effective, 32.18);
+}
+
+/// rinch #3833: the used size carries the effective size (whole hundredths), which heights are
+/// read at, and the size the optical size follows, which is the unrounded size the drawn font
+/// was made for. At 20px `ch-width 0.659`: drawn at 25.9375px, effective 25.95px.
+#[test]
+fn the_used_size_carries_the_effective_and_optical_sizes() {
+    let found = used(FontSizeAdjust::ChWidth(0.659), 20.0, true);
+    assert_eq!(found.size, 25.9375);
+    assert_eq!(found.effective, 25.95);
+    assert!(
+        found.optical_size >= 25.95 && found.optical_size < 25.96,
+        "{found:?}"
+    );
+    // No adjustment to make: every size is the computed one.
+    assert_eq!(
+        parley_engine::UsedSize::unadjusted(20.0),
+        parley_engine::UsedSize {
+            size: 20.0,
+            effective: 20.0,
+            optical_size: 20.0
+        }
+    );
+}

@@ -22,7 +22,7 @@ pub use font::{
 pub use fontique::Language;
 pub use parlance::{LineBreak, OverflowWrap, TextWrapMode, WordBreak};
 /// RINCH (rinch #3700): CSS `font-size-adjust`, see [`TextStyle::font_size_adjust`].
-pub use parley_engine::FontSizeAdjust;
+pub use parley_engine::{FontSizeAdjust, UsedSize, freetype_advance};
 pub use styleset::StyleSet;
 
 use crate::util::nearly_eq;

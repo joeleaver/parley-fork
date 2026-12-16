@@ -523,12 +523,14 @@ impl<B: Brush> ResolvedStyle<B> {
             scale,
             optical,
         );
+        // The face's optical size follows the size its font was made for, which is not always
+        // the drawn size (`parley_engine::UsedSize::optical_size`, rinch #3834).
         let synthesis = if optical {
-            font.synthesis.with_optical_size(used)
+            font.synthesis.with_optical_size(used.optical_size)
         } else {
             font.synthesis
         };
-        (synthesis, used * scale)
+        (synthesis, used.size * scale)
     }
 
     /// Applies the specified property to this style.

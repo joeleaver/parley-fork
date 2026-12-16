@@ -16,7 +16,7 @@ use alloc::vec::Vec;
 use linebender_resource_handle::FontData;
 use parlance::FontVariation;
 
-use super::size_adjust::FontSizeAdjust;
+use super::size_adjust::{FontSizeAdjust, UsedSize};
 
 /// The used sizes found, most recently used last (module docs).
 #[derive(Clone, Default)]
@@ -36,7 +36,7 @@ struct Entry {
     device_scale: u32,
     optical_sizing: bool,
     adjust: FontSizeAdjust,
-    used: f32,
+    used: UsedSize,
 }
 
 impl Entry {
@@ -99,7 +99,7 @@ impl UsedSizes {
         size: f32,
         device_scale: f32,
         optical_sizing: bool,
-    ) -> f32 {
+    ) -> UsedSize {
         let found = self.entries.iter().rposition(|e| {
             e.is(
                 adjust,
