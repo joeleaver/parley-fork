@@ -94,7 +94,8 @@ pub(crate) fn align<B: Brush>(
         let line_width = line.metrics.inline_max_coord - line.metrics.inline_min_coord;
         let free_space = line_width - indent - line.metrics.advance + line.metrics.hanging_advance;
 
-        if !options.align_when_overflowing && free_space <= 0.0 {
+        // RINCH (rinch #3831): a line set to fit its width is aligned as one that fits.
+        if !options.align_when_overflowing && !line.fits_width && free_space <= 0.0 {
             if is_rtl {
                 // In RTL text, right-align on overflow.
                 line.metrics.offset += free_space;
@@ -124,8 +125,10 @@ pub(crate) fn align<B: Brush>(
                 line.metrics.offset += free_space * 0.5;
             }
             (Alignment::Justify, _) => {
-                // Justified alignment doesn't have any effect if free_space is negative or zero
-                if free_space <= 0.0 {
+                // Justified alignment doesn't have any effect if free_space is negative or zero,
+                // except that a line set to fit its width (RINCH, rinch #3831) shrinks its gaps
+                // to it.
+                if free_space == 0.0 || (free_space < 0.0 && !line.fits_width) {
                     continue;
                 }
 

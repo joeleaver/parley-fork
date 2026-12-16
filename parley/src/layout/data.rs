@@ -101,6 +101,10 @@ pub(crate) struct LineData {
     /// Empty for lines with only baseline-relative content because the root aligned subtree
     /// for each line trivially has an offset of 0
     pub(crate) aligned_subtree_offsets: Range<u32>,
+    /// RINCH (rinch #3831): the line fits its alignment width though its content measures wider
+    /// ([`BreakLines::set_prior_line_fit_width`](crate::layout::BreakLines::set_prior_line_fit_width)),
+    /// so it is aligned and justified to that width as if it fit.
+    pub(crate) fits_width: bool,
 }
 
 /// Position of an [independent aligned subtree] rooted at a span with
