@@ -457,7 +457,8 @@ impl<'a, 'b, B: Brush> parley_engine::FontSelector for FontSelector<'a, 'b, B> {
 
             let style = &self.styles[usize::from(self.style_index)];
             return if let LastResortFont::Resolved(ref font) = self.last_resort_font {
-                let synthesis = adjusted_synthesis(&mut self.adjusted, style, font, self.scale);
+                let synthesis =
+                    adjusted_synthesis(&mut self.adjusted, self.rcx, style, font, self.scale);
                 let mut font = font.as_ref();
                 font.synthesis = synthesis;
                 Some(font)
@@ -506,6 +507,7 @@ impl<'a, 'b, B: Brush> parley_engine::FontSelector for FontSelector<'a, 'b, B> {
         let style = &self.styles[usize::from(self.style_index)];
         let scale = self.scale;
         let adjusted = &mut self.adjusted;
+        let rcx = self.rcx;
         selected_font.map(|font| {
             // RINCH (rinch #3380, #3700): with the style's optical size, if the font has the
             // axis: the size this font is used at.
@@ -519,7 +521,7 @@ impl<'a, 'b, B: Brush> parley_engine::FontSelector for FontSelector<'a, 'b, B> {
                         },
                         synthesis: font.synthesis,
                     };
-                    adjusted_synthesis(adjusted, style, &instance, scale)
+                    adjusted_synthesis(adjusted, rcx, style, &instance, scale)
                 }
             };
             FontInstanceRef {
@@ -546,6 +548,7 @@ impl<'a, 'b, B: Brush> parley_engine::FontSelector for FontSelector<'a, 'b, B> {
                 a.adjust == adjust
                     && a.font_size.to_bits() == style.font_size.to_bits()
                     && a.optical_sizing == style.font_optical_sizing
+                    && a.variations == style.font_variations.id()
                     && a.font.font.index == font.font.index
                     && a.font.font.data.id() == font.font.data.id()
                     && a.synthesis == font.synthesis
@@ -562,6 +565,9 @@ struct AdjustedFont {
     font_size: f32,
     adjust: crate::FontSizeAdjust,
     optical_sizing: crate::FontOpticalSizing,
+    /// The style's resolved `font-variation-settings` (its id in the resolve context), which the
+    /// aspect is read at.
+    variations: usize,
     /// The synthesis the font is shaped with ([`ResolvedStyle::font_at`]).
     synthesis: fontique::Synthesis,
     /// The size the font is used at, in layout units.
@@ -572,6 +578,7 @@ struct AdjustedFont {
 /// recording the size it is used at in `adjusted` (computed once per font and size).
 fn adjusted_synthesis<B: Brush>(
     adjusted: &mut Vec<AdjustedFont>,
+    rcx: &ResolveContext,
     style: &ResolvedStyle<B>,
     font: &FontInstance,
     scale: f32,
@@ -583,17 +590,20 @@ fn adjusted_synthesis<B: Brush>(
         a.adjust == adjust
             && a.font_size.to_bits() == style.font_size.to_bits()
             && a.optical_sizing == style.font_optical_sizing
+            && a.variations == style.font_variations.id()
             && a.font == *font
     });
     if let Some(found) = found {
         return found.synthesis;
     }
-    let (synthesis, used_size) = style.font_at(font, scale);
+    let variations = rcx.variations(style.font_variations).unwrap_or(&[]);
+    let (synthesis, used_size) = style.font_at(font, variations, scale);
     adjusted.push(AdjustedFont {
         font: font.clone(),
         font_size: style.font_size,
         adjust,
         optical_sizing: style.font_optical_sizing,
+        variations: style.font_variations.id(),
         synthesis,
         used_size,
     });

@@ -506,6 +506,7 @@ impl<B: Brush> ResolvedStyle<B> {
     pub(crate) fn font_at(
         &self,
         font: &parley_engine::FontInstance,
+        variations: &[FontVariation],
         scale: f32,
     ) -> (fontique::Synthesis, f32) {
         let Some(adjust) = self.font_size_adjust else {
@@ -515,6 +516,7 @@ impl<B: Brush> ResolvedStyle<B> {
         let used = adjust.used_size(
             &font.font,
             font.synthesis,
+            variations,
             self.font_size / scale,
             scale,
             optical,

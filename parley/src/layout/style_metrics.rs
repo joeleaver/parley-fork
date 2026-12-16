@@ -122,7 +122,8 @@ pub(crate) fn resolve_style_metrics<B: Brush>(
             .map(|mut font| {
                 // RINCH (rinch #3380, #3700): at the size and optical size its text in this font
                 // is shaped at, which a `font-size-adjust` sets.
-                let (synthesis, size) = style.font_at(&font, scale);
+                let variations = rcx.variations(style.font_variations).unwrap_or(&[]);
+                let (synthesis, size) = style.font_at(&font, variations, scale);
                 font.synthesis = synthesis;
                 (font, size)
             })

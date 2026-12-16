@@ -9,7 +9,11 @@
 //! at `font-size: 20px; font-size-adjust: 0.6` draws a thousand `x`s 11023.42px wide: a used
 //! size of 22.046875px (whole 1/64 px, the x-height read at the optical size of the used size
 //! itself), and 24px under `font-optical-sizing: none` (the x-height at the default optical
-//! size, 500 units). A `line-height: normal` line grows with the used size, `1.5` stays 30px.
+//! size, 500 units), and 17.140625px under `font-variation-settings: "opsz" 72` (the x-height
+//! at that optical size, 700 units: the author's variations are read too; Chrome's thousand `x`s
+//! are 8562.45px there, as wide as it draws them at `font-size: 17.140625px` itself, its
+//! advances being rounded at that size). A `line-height: normal`
+//! line grows with the used size, `1.5` stays 30px.
 
 use std::vec;
 use std::vec::Vec;
@@ -17,8 +21,8 @@ use std::vec::Vec;
 use super::utils::ColorBrush;
 use super::utils::fonts::create_font_context;
 use crate::{
-    FontFamily, FontOpticalSizing, FontSizeAdjust, Layout, LayoutContext, LineHeight,
-    PositionedLayoutItem, StyleProperty, TextStyle,
+    FontFamily, FontOpticalSizing, FontSizeAdjust, FontVariation, FontVariations, Layout,
+    LayoutContext, LineHeight, PositionedLayoutItem, StyleProperty, TextStyle,
 };
 
 const AXIS: &[u8] = include_bytes!("assets/RinchAxisTest.ttf");
@@ -29,6 +33,7 @@ struct Case<'a> {
     sizing: FontOpticalSizing,
     line_height: LineHeight,
     scale: f32,
+    variations: &'a [FontVariation],
     /// Lines a whole number of pixels tall, as a browser lays them out.
     quantize: bool,
 }
@@ -41,6 +46,7 @@ impl Default for Case<'_> {
             sizing: FontOpticalSizing::Auto,
             line_height: LineHeight::MetricsRelative(1.0),
             scale: 1.,
+            variations: &[],
             quantize: false,
         }
     }
@@ -61,6 +67,7 @@ fn layout(
         font_optical_sizing: case.sizing,
         font_size_adjust: case.adjust,
         line_height: case.line_height,
+        font_variations: FontVariations::List(case.variations.into()),
         ..TextStyle::default()
     };
     let mut lcx: LayoutContext<ColorBrush> = LayoutContext::new();
@@ -195,4 +202,14 @@ fn the_used_size_is_in_unscaled_pixels() {
         runs(&layout("x", &case, None)),
         [(44.09375, vec![22.046875])]
     );
+}
+
+#[test]
+fn the_aspect_is_read_at_the_authors_variations() {
+    let opsz = [FontVariation::new(crate::setting::Tag::new(b"opsz"), 72.)];
+    let case = Case {
+        variations: &opsz,
+        ..Case::default()
+    };
+    assert_eq!(runs(&layout("x", &case, None)), [(17.140625, vec![8.5703125])]);
 }

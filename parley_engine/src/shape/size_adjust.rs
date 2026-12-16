@@ -13,8 +13,10 @@
 //!   face's metrics depend on under `font-optical-sizing: auto`. So the used size is a fixed
 //!   point, `factor * size / aspect(used)`, found by iterating from the computed size; it settles
 //!   in two or three steps.
-//! - It is read at the font's synthesis (a bold's `wght` moves it) and its optical size, never at
-//!   the author's `font-variation-settings`.
+//! - It is read where the font is drawn: at its synthesis (a bold's `wght` moves it), its optical
+//!   size and the author's `font-variation-settings` after them (an `"opsz" 72` there moves it,
+//!   and fixes the optical size). Chrome 159 reads its `ex` and `ch` units without the
+//!   variations, which a caller sizing those passes as empty.
 //! - The used size is **whole 1/64 CSS px, rounded down**.
 //! - A metric the face lacks takes Stylo's `from-font` fallback: `0.5` for the x-height and the
 //!   `0` advance, the ascent for the cap height, `1` for the ideographic advance. The
@@ -29,6 +31,7 @@
 use core_maths::CoreFloat;
 
 use linebender_resource_handle::FontData;
+use parlance::FontVariation;
 use skrifa::MetadataProvider;
 use skrifa::instance::{Location, Size};
 
@@ -70,13 +73,14 @@ impl FontSizeAdjust {
     ///
     /// `synthesis` is the one `font`'s face was matched with, without an optical size;
     /// `optical_sizing` says whether the face's `opsz` axis follows the used size
-    /// (`font-optical-sizing: auto`). `device_scale` is device pixels per CSS pixel, which a
+    /// (`font-optical-sizing: auto`); `variations` are the author's, applied after both. `device_scale` is device pixels per CSS pixel, which a
     /// hinted glyph is measured in. Returns `size` when the factor is not finite or not
     /// positive, or the font cannot be read.
     pub fn used_size(
         self,
         font: &FontData,
         synthesis: fontique::Synthesis,
+        variations: &[FontVariation],
         size: f32,
         device_scale: f32,
         optical_sizing: bool,
@@ -104,7 +108,12 @@ impl FontSizeAdjust {
                 synthesis
                     .variation_settings()
                     .iter()
-                    .map(|(tag, value)| (skrifa::Tag::new(&tag.to_be_bytes()), *value)),
+                    .map(|(tag, value)| (skrifa::Tag::new(&tag.to_be_bytes()), *value))
+                    .chain(
+                        variations
+                            .iter()
+                            .map(|v| (skrifa::Tag::new(&v.tag.to_bytes()), v.value)),
+                    ),
             );
             let aspect = self.aspect(&face, &location, used * device_scale);
             let next = whole_64ths(factor * size / aspect);
