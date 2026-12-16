@@ -125,3 +125,4 @@ pub use shape::atom::{Atom, Atoms, Grapheme, Graphemes, ShapedClusterGlyphs, Sha
 pub use shape::shaped_text::{FontMetrics, LigatureSplit, ShapedRun, ShapedText};
 pub use shape::shaper::{FontInstance, FontInstanceRef, FontSelector, ShapeOptions, Shaper};
 pub use shape::size_adjust::FontSizeAdjust;
+pub use shape::used_sizes::UsedSizes;

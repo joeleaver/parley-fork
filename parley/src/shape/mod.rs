@@ -51,6 +51,7 @@ pub(crate) fn shape_text<'a, B: Brush>(
     analysis: &Analysis,
     char_style_indices: &[u16],
     scx: &mut Shaper,
+    used_sizes: &mut parley_engine::UsedSizes,
     mut text: &str,
     layout: &mut Layout<B>,
     analysis_data_sources: &AnalysisDataSources,
@@ -195,6 +196,7 @@ pub(crate) fn shape_text<'a, B: Brush>(
         rcx,
         styles,
         layout.data.scale,
+        used_sizes,
         analysis_data_sources,
     );
 
@@ -332,6 +334,9 @@ struct FontSelector<'a, 'b, B: Brush> {
     /// is used at, for [`parley_engine::FontSelector::font_size`]. Few: one per font and size
     /// in the text.
     adjusted: Vec<AdjustedFont>,
+    /// RINCH (rinch #3781): the context's used sizes, which answer a font and size an earlier
+    /// layout asked for.
+    used_sizes: &'b mut parley_engine::UsedSizes,
 
     analysis_data_sources: &'a AnalysisDataSources,
 }
@@ -346,6 +351,7 @@ impl<'a, 'b, B: Brush> FontSelector<'a, 'b, B> {
         rcx: &'a ResolveContext,
         styles: &'a [ResolvedStyle<B>],
         scale: f32,
+        used_sizes: &'b mut parley_engine::UsedSizes,
         analysis_data_sources: &'a AnalysisDataSources,
     ) -> Self {
         let attrs = fontique::Attributes::default();
@@ -361,6 +367,7 @@ impl<'a, 'b, B: Brush> FontSelector<'a, 'b, B> {
             query_yields_font: None,
             last_resort_font: LastResortFont::Unresolved,
             adjusted: Vec::new(),
+            used_sizes,
 
             analysis_data_sources,
         }
@@ -457,8 +464,14 @@ impl<'a, 'b, B: Brush> parley_engine::FontSelector for FontSelector<'a, 'b, B> {
 
             let style = &self.styles[usize::from(self.style_index)];
             return if let LastResortFont::Resolved(ref font) = self.last_resort_font {
-                let synthesis =
-                    adjusted_synthesis(&mut self.adjusted, self.rcx, style, font, self.scale);
+                let synthesis = adjusted_synthesis(
+                    &mut self.adjusted,
+                    self.used_sizes,
+                    self.rcx,
+                    style,
+                    font,
+                    self.scale,
+                );
                 let mut font = font.as_ref();
                 font.synthesis = synthesis;
                 Some(font)
@@ -507,6 +520,7 @@ impl<'a, 'b, B: Brush> parley_engine::FontSelector for FontSelector<'a, 'b, B> {
         let style = &self.styles[usize::from(self.style_index)];
         let scale = self.scale;
         let adjusted = &mut self.adjusted;
+        let used_sizes = &mut *self.used_sizes;
         let rcx = self.rcx;
         selected_font.map(|font| {
             // RINCH (rinch #3380, #3700): with the style's optical size, if the font has the
@@ -521,7 +535,7 @@ impl<'a, 'b, B: Brush> parley_engine::FontSelector for FontSelector<'a, 'b, B> {
                         },
                         synthesis: font.synthesis,
                     };
-                    adjusted_synthesis(adjusted, rcx, style, &instance, scale)
+                    adjusted_synthesis(adjusted, used_sizes, rcx, style, &instance, scale)
                 }
             };
             FontInstanceRef {
@@ -578,6 +592,7 @@ struct AdjustedFont {
 /// recording the size it is used at in `adjusted` (computed once per font and size).
 fn adjusted_synthesis<B: Brush>(
     adjusted: &mut Vec<AdjustedFont>,
+    used_sizes: &mut parley_engine::UsedSizes,
     rcx: &ResolveContext,
     style: &ResolvedStyle<B>,
     font: &FontInstance,
@@ -597,7 +612,7 @@ fn adjusted_synthesis<B: Brush>(
         return found.synthesis;
     }
     let variations = rcx.variations(style.font_variations).unwrap_or(&[]);
-    let (synthesis, used_size) = style.font_at(font, variations, scale);
+    let (synthesis, used_size) = style.font_at(used_sizes, font, variations, scale);
     adjusted.push(AdjustedFont {
         font: font.clone(),
         font_size: style.font_size,

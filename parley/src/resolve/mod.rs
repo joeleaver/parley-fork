@@ -502,9 +502,10 @@ impl<B: Brush> ResolvedStyle<B> {
     /// is used at in this style, and its synthesis with the optical size of that size
     /// ([`Self::synthesis_for`]): the style's font size, or under a `font-size-adjust` the
     /// size that adjusts this font on its own aspect ([`crate::FontSizeAdjust::used_size`]).
-    /// `scale` is the layout's.
+    /// `scale` is the layout's; `used_sizes` the context's kept answers (rinch #3781).
     pub(crate) fn font_at(
         &self,
+        used_sizes: &mut parley_engine::UsedSizes,
         font: &parley_engine::FontInstance,
         variations: &[FontVariation],
         scale: f32,
@@ -513,7 +514,8 @@ impl<B: Brush> ResolvedStyle<B> {
             return (self.synthesis_for(font.synthesis, scale), self.font_size);
         };
         let optical = self.font_optical_sizing == crate::style::FontOpticalSizing::Auto;
-        let used = adjust.used_size(
+        let used = used_sizes.used_size(
+            adjust,
             &font.font,
             font.synthesis,
             variations,

@@ -9,15 +9,28 @@
 //! `font-family: A, B` that `A` has no glyph for is drawn in `B` at the size `B`'s own aspect
 //! gives. How Chrome finds the size, measured on rinch's generated axis face and Inter:
 //!
-//! - The **aspect** (the metric over the size) is read at the used size itself, which an `opsz`
-//!   face's metrics depend on under `font-optical-sizing: auto`. So the used size is a fixed
-//!   point, `factor * size / aspect(used)`, found by iterating from the computed size; it settles
-//!   in two or three steps.
+//! - The **aspect** (the metric over the size) is read at a size that an `opsz` face's metrics
+//!   depend on under `font-optical-sizing: auto`. Chrome 159 takes **three steps** of
+//!   `used = factor * size / aspect(previous)` from the computed size, each reading the aspect at
+//!   the optical size of the step before, and draws the font at the third (rinch #3782). That is
+//!   not the fixed point: the steps swing either side of it, and an aspect that moves fast with
+//!   the size is left short of it. On rinch's axis face at 20px, `ch-width 0.659` (its `0` is
+//!   400 units at `opsz` 8 and 800 at 72) steps 27.73, 25.17, 25.94: Chrome draws it at
+//!   25.9375px, where the fixed point is 25.78.
+//! - Each step reads the aspect at Chrome's **effective size**, the step's size rounded down to
+//!   whole hundredths, and an advance (`ch-width`, `ic-width`) at that size rounded down to whole
+//!   1/64 px, where `FreeType` sets it, over the effective size. The used size is the third
+//!   step's, in hundredths, then **whole 1/64 CSS px, rounded down**. Measured on the axis face
+//!   over 441 cases per basis and value of `font-optical-sizing` (9 sizes from 10 to 64px,
+//!   factors 0.45 to 0.75 in steps of 1/160), this gives Chrome's size exactly in 421 `ch-width`
+//!   and 440 `ex-height` cases under `auto` and 262 and 440 under `none`, the rest within 1/64
+//!   px but two `ch-width` ones under `auto` (Chrome draws those below the size of a smaller
+//!   factor). Eight steps toward the fixed point in whole 1/64 px, as before, gave 34 and 194
+//!   under `auto`, and missed by up to 99/64 px.
 //! - It is read where the font is drawn: at its synthesis (a bold's `wght` moves it), its optical
 //!   size and the author's `font-variation-settings` after them (an `"opsz" 72` there moves it,
 //!   and fixes the optical size). Chrome 159 reads its `ex` and `ch` units without the
 //!   variations, which a caller sizing those passes as empty.
-//! - The used size is **whole 1/64 CSS px, rounded down**.
 //! - A metric the face lacks takes Chrome 159's fallback (rinch #3717, measured on faces with no
 //!   `x`, `H`, `0` or `水`, and with an empty `x`): the **ascent** for the x-height of a face with
 //!   no `x` glyph and for the cap height (Skia reads a missing glyph's height as the ascent), `1`
@@ -54,9 +67,9 @@ pub enum FontSizeAdjust {
     IcHeight(f32),
 }
 
-/// Steps the fixed point is looked for in. It settles in two or three; one that keeps moving (an
-/// aspect that jumps back and forth across a rounding of the used size) takes the last.
-const STEPS: usize = 8;
+/// The steps from the computed size to the used size: Chrome 159's three (module docs). A step
+/// that gives the size it started from ends the walk early, as the rest would give it again.
+const STEPS: usize = 3;
 
 impl FontSizeAdjust {
     /// The fraction of the font size the metric is held at.
@@ -70,8 +83,9 @@ impl FontSizeAdjust {
         }
     }
 
-    /// The size `font` is used at for a computed font size of `size` CSS px: the fixed point of
-    /// `factor * size / aspect(used)`, in whole 1/64 px rounded down (module docs).
+    /// The size `font` is used at for a computed font size of `size` CSS px: three steps of
+    /// `factor * size / aspect(previous)` from `size`, then whole 1/64 px rounded down (module
+    /// docs).
     ///
     /// `synthesis` is the one `font`'s face was matched with, without an optical size;
     /// `optical_sizing` says whether the face's `opsz` axis follows the used size
@@ -100,6 +114,7 @@ impl FontSizeAdjust {
             1.0
         };
         let mut used = size;
+        let mut moved = false;
         for _ in 0..STEPS {
             let synthesis = if optical_sizing {
                 synthesis.with_optical_size(used)
@@ -117,12 +132,13 @@ impl FontSizeAdjust {
                             .map(|v| (skrifa::Tag::new(&v.tag.to_bytes()), v.value)),
                     ),
             );
-            let aspect = self.aspect(&face, &location, used * device_scale);
-            let next = whole_64ths(factor * size / aspect);
+            let aspect = self.aspect(&face, &location, hundredths(used), device_scale);
+            let next = factor * size / aspect;
             if !(next.is_finite() && next >= 0.0) || next == used {
                 break;
             }
             used = next;
+            moved = true;
             if !optical_sizing {
                 // Nothing the aspect is read at moves with the size, but a measured glyph's top,
                 // which is hinted at it: go on only for that.
@@ -131,7 +147,11 @@ impl FontSizeAdjust {
                 }
             }
         }
-        used
+        if moved {
+            whole_64ths(hundredths(used))
+        } else {
+            size
+        }
     }
 
     /// Whether this basis is measured from a hinted glyph in `face` (its `OS/2` height is
@@ -145,19 +165,33 @@ impl FontSizeAdjust {
         }
     }
 
-    /// The metric over the size, of `face` at `location` used at `ppem` device pixels, with
-    /// Stylo's `from-font` fallbacks for a metric it lacks.
-    fn aspect(self, face: &skrifa::FontRef<'_>, location: &Location, ppem: f32) -> f32 {
+    /// The metric over the size, of `face` at `location` used at `size` CSS px (Chrome's
+    /// effective size, in hundredths) and `device_scale` device pixels per CSS pixel, with Stylo's
+    /// `from-font` fallbacks for a metric it lacks.
+    ///
+    /// `FreeType` takes a size in whole 1/64 px, rounded down: an advance is read there (an `0`
+    /// at 25.94px is 25.9375px's), over `size` itself, as Chrome 159 divides it (rinch #3782). A
+    /// height from `OS/2` is the size's own fraction, and a measured one is hinted at the 1/64 px
+    /// size in device pixels.
+    fn aspect(
+        self,
+        face: &skrifa::FontRef<'_>,
+        location: &Location,
+        size: f32,
+        device_scale: f32,
+    ) -> f32 {
         let metrics = skrifa::metrics::Metrics::new(face, Size::unscaled(), location);
         let upem = f32::from(metrics.units_per_em);
         if upem <= 0.0 {
             return self.fallback();
         }
+        let set_size = whole_64ths(size);
+        let ppem = set_size * device_scale;
         let advance = |c: char| {
             let gid = face.charmap().map(c)?;
             face.glyph_metrics(Size::unscaled(), location)
                 .advance_width(gid)
-                .map(|w| w / upem)
+                .map(|w| w / upem * set_size / size)
         };
         // A height missing from `OS/2` is the top of its glyph, hinted, in device pixels.
         let height = |os2: Option<f32>, glyph: char| match os2_height(os2) {
@@ -198,6 +232,12 @@ fn os2_height(height: Option<f32>) -> Option<f32> {
 /// `px` rounded down to whole 1/64 px, as Chrome's used size is.
 fn whole_64ths(px: f32) -> f32 {
     (px * 64.0).floor() / 64.0
+}
+
+/// `px` rounded down to whole hundredths, as Chrome's effective font size is
+/// (`kFontSizePrecisionMultiplier`).
+fn hundredths(px: f32) -> f32 {
+    (px * 100.0).floor() / 100.0
 }
 
 /// The top of `glyph` in `face` at `ppem` device pixels, hinted by the autohinter in its light
