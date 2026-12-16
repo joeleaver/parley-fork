@@ -28,7 +28,7 @@
 #[allow(unused_imports, reason = "the float methods are inherent under `std`")]
 use core_maths::CoreFloat;
 
-use crate::FontInstance;
+use linebender_resource_handle::FontData;
 use skrifa::MetadataProvider;
 use skrifa::instance::{Location, Size};
 
@@ -68,14 +68,15 @@ impl FontSizeAdjust {
     /// The size `font` is used at for a computed font size of `size` CSS px: the fixed point of
     /// `factor * size / aspect(used)`, in whole 1/64 px rounded down (module docs).
     ///
-    /// `font`'s synthesis is the one its face was matched with, without an optical size;
+    /// `synthesis` is the one `font`'s face was matched with, without an optical size;
     /// `optical_sizing` says whether the face's `opsz` axis follows the used size
     /// (`font-optical-sizing: auto`). `device_scale` is device pixels per CSS pixel, which a
     /// hinted glyph is measured in. Returns `size` when the factor is not finite or not
     /// positive, or the font cannot be read.
     pub fn used_size(
         self,
-        font: &FontInstance,
+        font: &FontData,
+        synthesis: fontique::Synthesis,
         size: f32,
         device_scale: f32,
         optical_sizing: bool,
@@ -84,7 +85,7 @@ impl FontSizeAdjust {
         if !(factor.is_finite() && factor >= 0.0 && size.is_finite() && size > 0.0) {
             return size;
         }
-        let Ok(face) = skrifa::FontRef::from_index(font.font.data.as_ref(), font.font.index) else {
+        let Ok(face) = skrifa::FontRef::from_index(font.data.as_ref(), font.index) else {
             return size;
         };
         let device_scale = if device_scale.is_finite() && device_scale > 0.0 {
@@ -95,9 +96,9 @@ impl FontSizeAdjust {
         let mut used = size;
         for _ in 0..STEPS {
             let synthesis = if optical_sizing {
-                font.synthesis.with_optical_size(used)
+                synthesis.with_optical_size(used)
             } else {
-                font.synthesis
+                synthesis
             };
             let location = face.axes().location(
                 synthesis

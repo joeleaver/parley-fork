@@ -512,7 +512,13 @@ impl<B: Brush> ResolvedStyle<B> {
             return (self.synthesis_for(font.synthesis, scale), self.font_size);
         };
         let optical = self.font_optical_sizing == crate::style::FontOpticalSizing::Auto;
-        let used = adjust.used_size(font, self.font_size / scale, scale, optical);
+        let used = adjust.used_size(
+            &font.font,
+            font.synthesis,
+            self.font_size / scale,
+            scale,
+            optical,
+        );
         let synthesis = if optical {
             font.synthesis.with_optical_size(used)
         } else {
