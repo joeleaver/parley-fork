@@ -1336,6 +1336,23 @@ impl<'a, B: Brush> BreakLines<'a, B> {
         }
     }
 
+    /// RINCH (rinch #3831): set the previous line's alignment width, as
+    /// [`Self::set_prior_line_width`] does, and align it to that width even where its content is
+    /// wider: end and center alignment apply as to a line that fits, and justification shrinks
+    /// its gaps to the width. Other lines keep [`AlignmentOptions`](crate::AlignmentOptions)'
+    /// treatment of overflow (start-aligned, unless `align_when_overflowing`).
+    ///
+    /// For a line known to fit its width whose content measures a little wider: a layout at a
+    /// device scale broken where the same text's layout at scale 1 breaks, whose line fits at 1x
+    /// and overflows the scaled width only by the drift between the two layouts' measures.
+    #[doc(hidden)]
+    pub fn set_prior_line_fit_width(&mut self, advance: f32) {
+        self.set_prior_line_width(advance);
+        if let Some(line) = self.lines.lines.last_mut() {
+            line.fits_width = true;
+        }
+    }
+
     /// The range of the source text the last committed line holds, `None` before the first
     /// line is committed or when that line holds no text (only inline boxes).
     ///
@@ -2489,6 +2506,7 @@ fn commit_line<B: Brush>(
             ..Default::default()
         },
         aligned_subtree_offsets: 0..0,
+        fits_width: false,
     });
 
     // Reset state for the new line
