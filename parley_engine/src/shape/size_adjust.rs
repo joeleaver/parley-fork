@@ -18,8 +18,10 @@
 //!   and fixes the optical size). Chrome 159 reads its `ex` and `ch` units without the
 //!   variations, which a caller sizing those passes as empty.
 //! - The used size is **whole 1/64 CSS px, rounded down**.
-//! - A metric the face lacks takes Stylo's `from-font` fallback: `0.5` for the x-height and the
-//!   `0` advance, the ascent for the cap height, `1` for the ideographic advance. The
+//! - A metric the face lacks takes Chrome 159's fallback (rinch #3717, measured on faces with no
+//!   `x`, `H`, `0` or `水`, and with an empty `x`): the **ascent** for the x-height of a face with
+//!   no `x` glyph and for the cap height (Skia reads a missing glyph's height as the ascent), `1`
+//!   for an `x` glyph with no ink, `0.5` for the `0` advance, `1` for the ideographic advance. The
 //!   ideographic *height* (`ic-height`) reads the vertical advance, which nothing here lays out,
 //!   so it is `1` as well.
 //! - An x-height or cap height missing from the `OS/2` table (older than version 2, or zero) is
@@ -163,7 +165,11 @@ impl FontSizeAdjust {
             None => measured_top(face, location, ppem, glyph).map(|top| top / ppem),
         };
         let metric = match self {
-            Self::ExHeight(_) => height(metrics.x_height, 'x'),
+            // No `x` at all reads the ascent; an `x` with no ink above the baseline, `1`.
+            Self::ExHeight(_) if face.charmap().map('x').is_none() => {
+                Some(os2_height(metrics.x_height).unwrap_or(metrics.ascent) / upem)
+            }
+            Self::ExHeight(_) => Some(height(metrics.x_height, 'x').unwrap_or(1.0)),
             Self::CapHeight(_) => {
                 Some(height(metrics.cap_height, 'H').unwrap_or(metrics.ascent / upem))
             }
@@ -174,7 +180,8 @@ impl FontSizeAdjust {
         metric.unwrap_or_else(|| self.fallback())
     }
 
-    /// Stylo's `from-font` fallback aspect for a metric the face lacks.
+    /// The aspect of a metric the face lacks (the x-height and cap height have their own, in
+    /// [`Self::aspect`]), and of every metric of a face with no units per em.
     fn fallback(self) -> f32 {
         match self {
             Self::ExHeight(_) | Self::CapHeight(_) | Self::ChWidth(_) => 0.5,
