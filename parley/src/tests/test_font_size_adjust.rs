@@ -211,5 +211,8 @@ fn the_aspect_is_read_at_the_authors_variations() {
         variations: &opsz,
         ..Case::default()
     };
-    assert_eq!(runs(&layout("x", &case, None)), [(17.140625, vec![8.5703125])]);
+    assert_eq!(
+        runs(&layout("x", &case, None)),
+        [(17.140625, vec![8.5703125])]
+    );
 }

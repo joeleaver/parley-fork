@@ -118,17 +118,16 @@ pub(crate) fn resolve_style_metrics<B: Brush>(
     let mut query = fcx.collection.query(&mut fcx.source_cache);
 
     for (index, style) in styles.iter().enumerate() {
+        let variations = rcx.variations(style.font_variations).unwrap_or(&[]);
         let font_metrics = first_available_font(&mut query, rcx, style)
             .map(|mut font| {
                 // RINCH (rinch #3380, #3700): at the size and optical size its text in this font
                 // is shaped at, which a `font-size-adjust` sets.
-                let variations = rcx.variations(style.font_variations).unwrap_or(&[]);
                 let (synthesis, size) = style.font_at(&font, variations, scale);
                 font.synthesis = synthesis;
                 (font, size)
             })
             .and_then(|(font, size)| {
-                let variations = rcx.variations(style.font_variations).unwrap_or(&[]);
                 shaped_run_metrics(
                     rcx,
                     styles,
