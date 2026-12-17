@@ -111,6 +111,27 @@ impl UsedSize {
             optical_size: size,
         }
     }
+
+    /// The sizes Chrome 159 uses a font at for a computed font size of `size` CSS px with no
+    /// adjustment (rinch #3847): its effective size `size` in whole hundredths, rounded down in
+    /// `f32` as Chrome's `FontCacheKey` and font platform data take it, drawn at that in whole
+    /// 1/64 px, rounded down, with its optical size `size` itself. Chrome 159 draws text there
+    /// and reads every font-relative unit there: `ex` and `cap` at the effective size, `ch` and
+    /// `ic` as [`freetype_advance`]s. Measured on rinch's axis face, a hundred `x`s (each half
+    /// an em) at 10.11px are 50 times 10.09375px (10.10 in hundredths, as `10.11 * 100` is
+    /// 1010.99994 in `f32`), at 13.3333px 50 times 13.328125px. A size that is not finite and
+    /// positive is [`Self::unadjusted`].
+    pub fn made_at(size: f32) -> Self {
+        if !(size.is_finite() && size > 0.0) {
+            return Self::unadjusted(size);
+        }
+        let effective = hundredths(size);
+        Self {
+            size: whole_64ths(effective),
+            effective,
+            optical_size: size,
+        }
+    }
 }
 
 /// One font Chrome made in a search ([`Fonts`]): its effective size, and the size its optical
