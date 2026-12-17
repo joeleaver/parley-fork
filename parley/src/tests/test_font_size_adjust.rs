@@ -475,3 +475,30 @@ fn the_used_size_carries_the_effective_and_optical_sizes() {
         }
     );
 }
+
+/// rinch #3847: with no adjustment Chrome 159 still uses a font at its effective size, the
+/// computed size in whole hundredths (rounded down in `f32`), and draws it at that in whole
+/// 1/64 px. A hundred `x`s of rinch's axis face (each half an em) measured 50 times 10.09375px
+/// at 10.11px, 13.328125px at 13.3333px and 20px at 20.019px.
+#[test]
+fn an_unadjusted_font_is_made_at_chromes_sizes() {
+    use parley_engine::UsedSize;
+    for (size, effective, drawn) in [
+        (10.11, 10.1, 10.09375),
+        (13.3333, 13.33, 13.328125),
+        (20.019, 20.01, 20.0),
+        (16.0, 16.0, 16.0),
+    ] {
+        assert_eq!(
+            UsedSize::made_at(size),
+            UsedSize {
+                size: drawn,
+                effective,
+                optical_size: size
+            },
+            "{size}px"
+        );
+    }
+    assert_eq!(UsedSize::made_at(0.0), UsedSize::unadjusted(0.0));
+    assert_eq!(UsedSize::made_at(-1.0), UsedSize::unadjusted(-1.0));
+}
