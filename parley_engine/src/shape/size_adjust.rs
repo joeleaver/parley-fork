@@ -318,16 +318,20 @@ impl FontSizeAdjust {
                 .advance_width(gid)?;
             Some(freetype_advance(units, units_per_em, effective))
         };
+        // A height is its units times the scale, in that order: `from-font`'s factor is computed
+        // so (rinch's provider, Chrome's own `ex`), and an ulp between the two would take a
+        // hundredth off a size it must leave alone (rinch #3864).
+        let scale = effective / upem;
         // A height missing from `OS/2` is the top of its glyph, hinted, in device pixels.
         let height = |os2: Option<f32>, glyph: char| match os2_height(os2) {
-            Some(h) => Some(h / upem * effective),
+            Some(h) => Some(h * scale),
             None => measured_top(face, location, ppem, glyph).map(|top| top / device_scale),
         };
-        let ascent = metrics.ascent / upem * effective;
+        let ascent = metrics.ascent * scale;
         let metric = match self {
             // No `x` at all reads the ascent; an `x` with no ink above the baseline, `1`.
             Self::ExHeight(_) if face.charmap().map('x').is_none() => {
-                Some(os2_height(metrics.x_height).map_or(ascent, |h| h / upem * effective))
+                Some(os2_height(metrics.x_height).map_or(ascent, |h| h * scale))
             }
             Self::ExHeight(_) => Some(height(metrics.x_height, 'x').unwrap_or(effective)),
             Self::CapHeight(_) => Some(height(metrics.cap_height, 'H').unwrap_or(ascent)),
