@@ -19,7 +19,7 @@ use crate::util::{nearly_eq, nearly_zero};
 use crate::{FontContext, FontData, InlineBoxKind, Spacing};
 
 use fontique::{self, Query, QueryFamily, QueryFont};
-use parlance::{GenericFamily, Tag};
+use parlance::{BidiLevel, GenericFamily, Tag};
 
 /// If these font features are passed to the shaper, optional ligatures are not applied.
 ///
@@ -49,6 +49,7 @@ pub(crate) fn shape_text<'a, B: Brush>(
     styles: &'a [ResolvedStyle<B>],
     inline_boxes: &[LayoutInlineBox],
     analysis: &Analysis,
+    box_levels: &[BidiLevel],
     char_style_indices: &[u16],
     scx: &mut Shaper,
     used_sizes: &mut parley_engine::UsedSizes,
@@ -146,7 +147,7 @@ pub(crate) fn shape_text<'a, B: Brush>(
                         // RINCH (rinch #2470): a strut box is no shaping boundary: kerning,
                         // ligatures and joining go on across it, as Chrome's do across an empty
                         // element. The run is split at it after shaping
-                        // (`split_runs_at_strut_boxes`).
+                        // (`split_runs_at`).
                         split |= kind != InlineBoxKind::Strut;
                     } else {
                         break;
@@ -209,9 +210,19 @@ pub(crate) fn shape_text<'a, B: Brush>(
         &mut layout.data.shaped_text,
     );
 
-    split_runs_at_strut_boxes(&mut layout.data.shaped_text, inline_boxes);
+    split_runs_at(
+        &mut layout.data.shaped_text,
+        inline_boxes
+            .iter()
+            .map(|b| &b.inline_box)
+            .filter(|b| b.kind == InlineBoxKind::Strut)
+            .map(|b| b.index),
+    );
+    // RINCH (rinch #3870): an element with one edge box has none to cut the text at its other side.
+    if let Some(edges) = &layout.data.inline_edges {
+        split_runs_at(&mut layout.data.shaped_text, edges.cuts());
+    }
 
-    let box_levels = analysis.inline_box_levels();
     let mut inline_box_iter = inline_boxes
         .iter()
         .map(|b| &b.inline_box)
@@ -227,7 +238,8 @@ pub(crate) fn shape_text<'a, B: Brush>(
         //
         // RINCH (rinch #2542, #2588): an inline box is an object replacement character (U+FFFC)
         // to the bidi algorithm, which the analysis resolved with the text around it
-        // (`Analysis::inline_box_levels`), not the previous run's level.
+        // (`Analysis::inline_box_levels`), not the previous run's level. An element's edge box is
+        // not (rinch #3870).
         while let Some((box_idx, inline_box)) = inline_box_iter.peek() {
             if inline_box.index <= run_text_byte_start {
                 layout.data.push_inline_box(*box_idx, box_levels[*box_idx]);
@@ -256,29 +268,25 @@ pub(crate) fn shape_text<'a, B: Brush>(
     }
 }
 
-/// RINCH (rinch #2470): split each shaped run a strut box ([`InlineBoxKind::Strut`]) falls
-/// inside (they are shaped across, see [`shape_text`]) at the box, so that the box is an item between the two
-/// halves and the line breaker places it on the line its text position is on. The halves keep
-/// the glyphs and advances shaped together. A box inside an atom (a ligature, a grapheme)
-/// splits the run after the atom.
-fn split_runs_at_strut_boxes(shaped: &mut ShapedText, inline_boxes: &[LayoutInlineBox]) {
+/// RINCH (rinch #2470): split each shaped run one of the byte indices `cuts` (ascending) falls
+/// inside, there: at a strut box ([`InlineBoxKind::Strut`], shaped across, see [`shape_text`]), so
+/// that the box is an item between the two halves and the line breaker places it on the line its
+/// text position is on. The halves keep the glyphs and advances shaped together. A cut inside an
+/// atom (a ligature, a grapheme) splits the run after the atom.
+fn split_runs_at(shaped: &mut ShapedText, cuts: impl IntoIterator<Item = usize>) {
     let mut run = 0;
-    for inline_box in inline_boxes.iter().map(|b| &b.inline_box) {
-        if inline_box.kind != InlineBoxKind::Strut {
-            continue;
-        }
-        // Boxes are in text order.
+    for cut in cuts {
         while shaped
             .runs()
             .get(run)
-            .is_some_and(|r| r.range.byte_range.end <= inline_box.index)
+            .is_some_and(|r| r.range.byte_range.end <= cut)
         {
             run += 1;
         }
         let Some(r) = shaped.runs().get(run) else {
             break;
         };
-        if inline_box.index <= r.range.byte_range.start {
+        if cut <= r.range.byte_range.start {
             continue;
         }
         let clusters = shaped.shaped_clusters();
@@ -288,7 +296,7 @@ fn split_runs_at_strut_boxes(shaped: &mut ShapedText, inline_boxes: &[LayoutInli
         // ligature split.
         let mut at = range.start
             + clusters[range.start as usize..range.end as usize].partition_point(|c| {
-                (characters[c.chars_start() as usize].text_byte_start as usize) < inline_box.index
+                (characters[c.chars_start() as usize].text_byte_start as usize) < cut
             }) as u32;
         while at < range.end
             && (!clusters[at as usize].is_grapheme_start()

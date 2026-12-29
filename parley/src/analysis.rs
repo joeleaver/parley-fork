@@ -1,6 +1,7 @@
 // Copyright 2026 the Parley Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
+use crate::inline_edges::EdgeElements;
 use crate::{Brush, Hyphens, LayoutContext, WhiteSpaceCollapse};
 
 use parley_engine::break_overrides::LineBreakOverrideFn;
@@ -15,6 +16,7 @@ pub(crate) fn analyze_text<B: Brush>(
     base_direction: BaseDirection,
     line_break_override: Option<&LineBreakOverrideFn>,
     reopened_bidi_controls: &[core::ops::Range<usize>],
+    edges: Option<&EdgeElements>,
 ) {
     let text = if text.is_empty() { " " } else { text };
 
@@ -61,8 +63,17 @@ pub(crate) fn analyze_text<B: Brush>(
     // RINCH (rinch #2588): the inline boxes take part in the bidi algorithm, as object
     // replacement characters (`AnalysisOptions::inline_boxes`). They are sorted already.
     lcx.inline_box_indices.clear();
-    lcx.inline_box_indices
-        .extend(lcx.inline_boxes.iter().map(|b| b.inline_box.index));
+    let indices = lcx.inline_boxes.iter().map(|b| b.inline_box.index);
+    match edges {
+        None => lcx.inline_box_indices.extend(indices),
+        // RINCH (rinch #3870): but for an element's edges.
+        Some(edges) => lcx.inline_box_indices.extend(
+            indices
+                .enumerate()
+                .filter(|(i, _)| !edges.is_edge(*i))
+                .map(|(_, index)| index),
+        ),
+    }
 
     let options = AnalysisOptions {
         base_direction,

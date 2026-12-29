@@ -84,6 +84,9 @@ impl<B: Brush> Layout<B> {
             + decorations
             + vec(&d.style_metrics)
             + vec(&d.inline_boxes)
+            + d.inline_edges
+                .as_ref()
+                .map_or(0, |e| size_of_val(&**e) + e.heap_bytes())
             + vec(&d.runs)
             + vec(&d.items)
             + vec(&d.soft_hyphens)

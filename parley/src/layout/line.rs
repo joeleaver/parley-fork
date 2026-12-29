@@ -292,6 +292,7 @@ pub struct PositionedInlineBox {
     pub kind: InlineBoxKind,
     /// RINCH (rinch #2542): the box's resolved bidi level, the one its line was reordered by: a
     /// box at an odd level runs right to left, so what follows it is on its left.
+    /// An inline element's edge box: see [`InlineEdges`](crate::InlineEdges).
     pub bidi_level: parlance::BidiLevel,
 }
 

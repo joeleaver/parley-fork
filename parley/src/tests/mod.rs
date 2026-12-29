@@ -7,6 +7,7 @@ mod test_builders;
 mod test_fit_width;
 mod test_font_size_adjust;
 mod test_inline_box_bidi;
+mod test_inline_edges;
 mod test_ligature_break;
 mod test_line_edge_caret;
 mod test_optical_sizing;

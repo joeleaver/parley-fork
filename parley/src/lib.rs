@@ -113,6 +113,7 @@ mod builder;
 mod context;
 mod font;
 mod inline_box;
+mod inline_edges;
 mod resolve;
 mod shape;
 mod util;
@@ -136,6 +137,7 @@ pub use builder::{RangedBuilder, StyleRunBuilder, TreeBuilder};
 pub use context::LayoutContext;
 pub use font::FontContext;
 pub use inline_box::{InlineBox, InlineBoxKind};
+pub use inline_edges::InlineEdges;
 #[doc(inline)]
 pub use layout::Layout;
 pub use util::BoundingBox;
