@@ -28,6 +28,7 @@ use crate::{
 const AXIS: &[u8] = include_bytes!("assets/RinchAxisTest.ttf");
 
 struct Case<'a> {
+    size: f32,
     family: &'a str,
     adjust: Option<FontSizeAdjust>,
     sizing: FontOpticalSizing,
@@ -41,6 +42,7 @@ struct Case<'a> {
 impl Default for Case<'_> {
     fn default() -> Self {
         Self {
+            size: 20.,
             family: "Rinch Axis Test",
             adjust: Some(FontSizeAdjust::ExHeight(0.6)),
             sizing: FontOpticalSizing::Auto,
@@ -52,7 +54,7 @@ impl Default for Case<'_> {
     }
 }
 
-/// `text` at 20px in `case`; `span`, if given, is a range of it with its own adjustment.
+/// `text` in `case`; `span`, if given, is a range of it with its own adjustment.
 fn layout(
     text: &str,
     case: &Case<'_>,
@@ -63,7 +65,7 @@ fn layout(
         .register_fonts(peniko::Blob::new(std::sync::Arc::new(AXIS)), None);
     let root = TextStyle {
         font_family: FontFamily::from(case.family),
-        font_size: 20.,
+        font_size: case.size,
         font_optical_sizing: case.sizing,
         font_size_adjust: case.adjust,
         line_height: case.line_height,
@@ -501,4 +503,74 @@ fn an_unadjusted_font_is_made_at_chromes_sizes() {
     }
     assert_eq!(UsedSize::made_at(0.0), UsedSize::unadjusted(0.0));
     assert_eq!(UsedSize::made_at(-1.0), UsedSize::unadjusted(-1.0));
+}
+
+/// Text with no adjustment is shaped at those sizes too (rinch #3860), at any layout scale: a
+/// size given in CSS px is not read back from the scaled one, which gives 15.999999px for 16px at
+/// 1.1 and would draw it a 1/64 px smaller. (`16.8 * 100` is 1679.9999 in `f32`, so 16.79px.)
+#[test]
+fn unadjusted_text_is_shaped_at_chromes_drawn_size() {
+    for scale in [1., 1.1, 1.5, 2., 3.] {
+        for (size, drawn) in [
+            (10.11, 10.09375),
+            (13.3333, 13.328125),
+            (16.0, 16.0),
+            (16.8, 16.78125),
+            (20.019, 20.0),
+        ] {
+            let case = Case {
+                size,
+                adjust: None,
+                scale,
+                ..Case::default()
+            };
+            let runs = runs(&layout("x", &case, None));
+            assert_eq!(runs[0].0, drawn * scale, "{size}px at {scale}");
+        }
+    }
+}
+
+/// A run's metrics are read at the effective size, whole hundredths, not at the 1/64 px size its
+/// glyphs are drawn at (rinch #3860): Chrome 159's ascent and `normal` line of Inter are those
+/// of the effective size at all of 433 sizes picked around the ones they round over at, those of
+/// the drawn size at 330 and of the computed size at 338. 13.3333px and 13.345px are both drawn at 13.328125px, and
+/// the second's metrics are not the first's.
+#[test]
+fn metrics_are_read_at_the_effective_size() {
+    let mut fcx = create_font_context();
+    fcx.collection
+        .register_fonts(peniko::Blob::new(std::sync::Arc::new(AXIS)), None);
+    let mut lcx: LayoutContext<ColorBrush> = LayoutContext::new();
+    let root = TextStyle {
+        font_family: FontFamily::from("Rinch Axis Test"),
+        font_size: 13.3333,
+        font_optical_sizing: FontOpticalSizing::None,
+        line_height: LineHeight::MetricsRelative(1.0),
+        ..TextStyle::default()
+    };
+    let mut builder = lcx.tree_builder(&mut fcx, 1., false, &root);
+    builder.push_text("x\n");
+    builder.push_style_modification_span(&[StyleProperty::FontSize(13.345)]);
+    builder.push_text("x");
+    builder.pop_style_span();
+    let (mut layout, _): (Layout<ColorBrush>, _) = builder.build();
+    layout.break_all_lines(None);
+    let mut runs = Vec::new();
+    for line in layout.lines() {
+        for item in line.items() {
+            if let PositionedLayoutItem::GlyphRun(run) = item {
+                let m = run.run().font_metrics();
+                runs.push((run.run().font_size(), m.ascent + m.descent));
+            }
+        }
+    }
+    // The face is one em tall.
+    assert_eq!(runs.len(), 2);
+    for ((drawn, height), effective) in runs.into_iter().zip([13.33_f32, 13.34]) {
+        assert_eq!(drawn, 13.328125);
+        assert!((height - effective).abs() < 1e-4, "{height} at {effective}");
+    }
+    // The span's own line, which its style's metrics make (the strut is the root's).
+    let last = layout.lines().last().unwrap().metrics().line_height;
+    assert!((last - 13.34).abs() < 1e-4, "{last}");
 }

@@ -122,11 +122,11 @@ pub(crate) fn resolve_style_metrics<B: Brush>(
         let variations = rcx.variations(style.font_variations).unwrap_or(&[]);
         let font_metrics = first_available_font(&mut query, rcx, style)
             .map(|mut font| {
-                // RINCH (rinch #3380, #3700): at the size and optical size its text in this font
-                // is shaped at, which a `font-size-adjust` sets.
-                let (synthesis, size) = style.font_at(used_sizes, &font, variations, scale);
+                // RINCH (rinch #3380, #3700, #3860): at the effective size and the optical size
+                // of its text in this font, which a `font-size-adjust` sets.
+                let (synthesis, used) = style.font_at(used_sizes, &font, variations, scale);
                 font.synthesis = synthesis;
-                (font, size)
+                (font, used.effective)
             })
             .and_then(|(font, size)| {
                 shaped_run_metrics(
@@ -135,7 +135,7 @@ pub(crate) fn resolve_style_metrics<B: Brush>(
                     char_style_indices,
                     shaped_text,
                     &font,
-                    size,
+                    style,
                     variations,
                 )
                 .or_else(|| FontMetrics::from_font_instance(&font, size, variations))
@@ -192,7 +192,7 @@ pub(crate) fn resolve_style_metrics<B: Brush>(
     }
 }
 
-/// The metrics of a shaped run using `font` at `font_size` with `variations`, if any: the shaper
+/// The metrics of a shaped run using `font` at `style`'s size with `variations`, if any: the shaper
 /// has then already computed the metrics this style needs.
 ///
 /// RINCH (rinch #3450): a run's variation location is its font's synthesis (`FontInstance`
@@ -201,29 +201,35 @@ pub(crate) fn resolve_style_metrics<B: Brush>(
 /// first character's style gives them. This used to require the default location, which no run
 /// of a face with an `opsz` axis has under `font-optical-sizing: auto`: every style computed its
 /// metrics again.
+///
+/// RINCH (rinch #3860): the size its metrics are read at follows from its style's font size and
+/// `font-size-adjust` and the font (`ResolvedStyle::font_at`), so those are compared: the size a
+/// run is drawn at, in whole 1/64 px, can be the same for two sizes its metrics differ at.
 fn shaped_run_metrics<B: Brush>(
     rcx: &ResolveContext,
     styles: &[ResolvedStyle<B>],
     char_style_indices: &[u16],
     shaped_text: &ShapedText,
     font: &FontInstance,
-    font_size: f32,
+    style: &ResolvedStyle<B>,
     variations: &[crate::FontVariation],
 ) -> Option<FontMetrics> {
     let font_index = shaped_text.fonts().iter().position(|f| f == font)?;
-    let run_variations = |run: &parley_engine::ShapedRun| {
-        let style = char_style_indices
+    let run_style = |run: &parley_engine::ShapedRun| {
+        char_style_indices
             .get(run.range.char_range.start)
-            .and_then(|index| styles.get(usize::from(*index)))?;
-        Some(rcx.variations(style.font_variations).unwrap_or(&[]))
+            .and_then(|index| styles.get(usize::from(*index)))
     };
     shaped_text
         .runs()
         .iter()
         .find(|run| {
             run.font_index == font_index
-                && run.font_size.to_bits() == font_size.to_bits()
-                && run_variations(run) == Some(variations)
+                && run_style(run).is_some_and(|run| {
+                    run.css_font_size.to_bits() == style.css_font_size.to_bits()
+                        && run.font_size_adjust == style.font_size_adjust
+                        && rcx.variations(run.font_variations).unwrap_or(&[]) == variations
+                })
         })
         .map(|run| run.font_metrics)
 }

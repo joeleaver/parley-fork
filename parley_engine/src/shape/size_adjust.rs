@@ -41,10 +41,12 @@
 //!   in 7 of 1764 cases), so a search starts with no fonts, as an element alone on a page does.
 //! - Measured on the axis face with one `FontFace` per case, over 441 cases per basis and value
 //!   of `font-optical-sizing` (9 sizes from 10 to 64px, factors 0.45 to 0.75 in steps of 1/160),
-//!   this gives Chrome's drawn size exactly in all 441 `ch-width` and `ex-height` cases under
-//!   `auto`, all 441 `ch-width` under `none` and 440 `ex-height` (16px `0.49375`, 1/64 px
-//!   over). The steps before (an advance unrounded at the 1/64 px size, one step under `none`,
-//!   no fonts kept) gave 423, 441, 266 and 440.
+//!   this gives Chrome's drawn size exactly in all 441 `ch-width` cases under `auto` and under
+//!   `none`, in all 441 `ex-height` ones under `none`, and in 439 under `auto` (12px `0.7` and
+//!   16px `0.525`, 1/64 px under: a height's aspect is computed as the font-relative unit is, so
+//!   that `from-font` changes no size, rinch #3864, and no one form gives Chrome's answer in
+//!   every case). The steps before (an advance unrounded at the 1/64 px size, one step under
+//!   `none`, no fonts kept) gave 423, 441, 266 and 440.
 //! - It is read where the font is drawn: at its synthesis (a bold's `wght` moves it), its optical
 //!   size and the author's `font-variation-settings` after them (an `"opsz" 72` there moves it,
 //!   and fixes the optical size). Chrome 159 reads its `ex` and `ch` units without the
@@ -95,7 +97,8 @@ pub struct UsedSize {
     /// linear advance ([`freetype_advance`]).
     pub size: f32,
     /// Chrome's effective font size, in whole hundredths of a CSS px: the size its font is
-    /// keyed by, and the size its x-height and cap height are read at.
+    /// keyed by, and the size its x-height and cap height, and its line's ascent and descent
+    /// (rinch #3860), are read at.
     pub effective: f32,
     /// The size the face's `opsz` axis follows under `font-optical-sizing: auto`: the unrounded
     /// size the font was first made for (module docs, "the fonts kept").
@@ -130,6 +133,16 @@ impl UsedSize {
             size: whole_64ths(effective),
             effective,
             optical_size: size,
+        }
+    }
+
+    /// The drawn and effective sizes in units `scale` to the CSS px (rinch #3860); the optical
+    /// size stays in CSS px.
+    pub fn scaled(self, scale: f32) -> Self {
+        Self {
+            size: self.size * scale,
+            effective: self.effective * scale,
+            optical_size: self.optical_size,
         }
     }
 }
@@ -307,16 +320,20 @@ impl FontSizeAdjust {
                 .advance_width(gid)?;
             Some(freetype_advance(units, units_per_em, effective))
         };
+        // A height is its units times the scale, in that order: `from-font`'s factor is computed
+        // so (rinch's provider, Chrome's own `ex`), and an ulp between the two would take a
+        // hundredth off a size it must leave alone (rinch #3864).
+        let scale = effective / upem;
         // A height missing from `OS/2` is the top of its glyph, hinted, in device pixels.
         let height = |os2: Option<f32>, glyph: char| match os2_height(os2) {
-            Some(h) => Some(h / upem * effective),
+            Some(h) => Some(h * scale),
             None => measured_top(face, location, ppem, glyph).map(|top| top / device_scale),
         };
-        let ascent = metrics.ascent / upem * effective;
+        let ascent = metrics.ascent * scale;
         let metric = match self {
             // No `x` at all reads the ascent; an `x` with no ink above the baseline, `1`.
             Self::ExHeight(_) if face.charmap().map('x').is_none() => {
-                Some(os2_height(metrics.x_height).map_or(ascent, |h| h / upem * effective))
+                Some(os2_height(metrics.x_height).map_or(ascent, |h| h * scale))
             }
             Self::ExHeight(_) => Some(height(metrics.x_height, 'x').unwrap_or(effective)),
             Self::CapHeight(_) => Some(height(metrics.cap_height, 'H').unwrap_or(ascent)),
