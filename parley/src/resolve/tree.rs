@@ -346,7 +346,9 @@ mod tests {
                     ..ResolvedStyle::default()
                 });
                 builder.push_text(&input[..split]);
-                builder.push_style_modification_span([ResolvedProperty::FontSize(20.)].into_iter());
+                builder.push_style_modification_span(
+                    [ResolvedProperty::FontSize(20., 20.)].into_iter(),
+                );
                 builder.push_text(&input[split..]);
                 builder.pop_style_span();
                 let text = builder.finish(&mut Vec::new(), &mut Vec::new());
@@ -413,7 +415,7 @@ mod tests {
             white_space_collapse: WhiteSpaceCollapse::Collapse,
             ..ResolvedStyle::default()
         });
-        builder.push_style_modification_span([ResolvedProperty::FontSize(20.)].into_iter());
+        builder.push_style_modification_span([ResolvedProperty::FontSize(20., 20.)].into_iter());
         builder.push_text("A ");
         builder.pop_style_span();
         builder.push_text("B");
@@ -485,7 +487,7 @@ mod tests {
         let mut builder = TreeStyleBuilder::<u32>::default();
         builder.begin(ResolvedStyle::default());
         builder.push_text("A");
-        builder.push_style_modification_span([ResolvedProperty::FontSize(20.)].into_iter());
+        builder.push_style_modification_span([ResolvedProperty::FontSize(20., 20.)].into_iter());
         builder.push_text("B");
         builder.pop_style_span();
         builder.push_text("C");
@@ -510,7 +512,7 @@ mod tests {
         let mut builder = TreeStyleBuilder::<u32>::default();
         builder.begin(ResolvedStyle::default());
         builder.push_text("A");
-        builder.push_style_modification_span([ResolvedProperty::FontSize(20.)].into_iter());
+        builder.push_style_modification_span([ResolvedProperty::FontSize(20., 20.)].into_iter());
         builder.push_text("B");
         builder.pop_style_span();
         builder.push_text("C");
@@ -537,8 +539,8 @@ mod tests {
     fn materialises_ancestor_spans_without_text() {
         let mut builder = TreeStyleBuilder::<u32>::default();
         builder.begin(ResolvedStyle::default());
-        builder.push_style_modification_span([ResolvedProperty::FontSize(40.)].into_iter());
-        builder.push_style_modification_span([ResolvedProperty::FontSize(20.)].into_iter());
+        builder.push_style_modification_span([ResolvedProperty::FontSize(40., 40.)].into_iter());
+        builder.push_style_modification_span([ResolvedProperty::FontSize(20., 20.)].into_iter());
         builder.push_text("B");
         builder.pop_style_span();
         builder.pop_style_span();
@@ -578,7 +580,7 @@ mod tests {
         let mut builder = TreeStyleBuilder::<u32>::default();
         builder.begin(ResolvedStyle::default());
         builder.push_text("R");
-        builder.push_style_modification_span([ResolvedProperty::FontSize(20.)].into_iter());
+        builder.push_style_modification_span([ResolvedProperty::FontSize(20., 20.)].into_iter());
         builder.push_text("A");
         builder.push_style_modification_span([ResolvedProperty::LetterSpacing(1.)].into_iter());
         builder.push_text("B");
@@ -613,7 +615,7 @@ mod tests {
         builder.push_text("  a  ");
         assert_eq!(builder.text(), "a");
         assert!(builder.has_pending_whitespace());
-        builder.push_style_modification_span([ResolvedProperty::FontSize(20.)].into_iter());
+        builder.push_style_modification_span([ResolvedProperty::FontSize(20., 20.)].into_iter());
         builder.push_text(" b");
         assert_eq!(builder.text(), "a b");
         assert!(!builder.has_pending_whitespace());

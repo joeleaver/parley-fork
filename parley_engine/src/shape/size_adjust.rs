@@ -95,7 +95,8 @@ pub struct UsedSize {
     /// linear advance ([`freetype_advance`]).
     pub size: f32,
     /// Chrome's effective font size, in whole hundredths of a CSS px: the size its font is
-    /// keyed by, and the size its x-height and cap height are read at.
+    /// keyed by, and the size its x-height and cap height, and its line's ascent and descent
+    /// (rinch #3860), are read at.
     pub effective: f32,
     /// The size the face's `opsz` axis follows under `font-optical-sizing: auto`: the unrounded
     /// size the font was first made for (module docs, "the fonts kept").
@@ -130,6 +131,16 @@ impl UsedSize {
             size: whole_64ths(effective),
             effective,
             optical_size: size,
+        }
+    }
+
+    /// The drawn and effective sizes in units `scale` to the CSS px (rinch #3860); the optical
+    /// size stays in CSS px.
+    pub fn scaled(self, scale: f32) -> Self {
+        Self {
+            size: self.size * scale,
+            effective: self.effective * scale,
+            optical_size: self.optical_size,
         }
     }
 }

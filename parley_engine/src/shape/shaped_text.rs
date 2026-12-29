@@ -687,6 +687,7 @@ impl ShapedText {
         range: TextRange,
         segment: &Segment,
         options: &ShapeOptions<'_>,
+        metrics_size: f32,
         char_info: &[CharInfo],
         char_style_indices: &[u16],
         font: &FontInstance,
@@ -727,12 +728,12 @@ impl ShapedText {
                 skrifa::FontRef::from_index(font.font.data.as_ref(), font.font.index).unwrap();
             skrifa::metrics::Metrics::new(
                 &font_ref,
-                skrifa::prelude::Size::new(options.font_size),
+                skrifa::prelude::Size::new(metrics_size),
                 normalized_coords,
             )
         };
         let units_per_em = metrics.units_per_em as f32;
-        let font_metrics = FontMetrics::from_skrifa_metrics(&metrics, options.font_size);
+        let font_metrics = FontMetrics::from_skrifa_metrics(&metrics, metrics_size);
 
         // `HarfRust` returns glyphs in visual order, so we need to process them as such while
         // maintaining logical ordering of clusters.

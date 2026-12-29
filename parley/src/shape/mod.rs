@@ -13,7 +13,7 @@ use smallvec::SmallVec;
 
 use super::layout::Layout;
 use super::resolve::{ResolveContext, ResolvedStyle};
-use super::style::{Brush, FontFeature};
+use super::style::{Brush, FontFeature, UsedSize};
 use crate::inline_box::LayoutInlineBox;
 use crate::util::{nearly_eq, nearly_zero};
 use crate::{FontContext, FontData, InlineBoxKind, Spacing};
@@ -526,7 +526,7 @@ impl<'a, 'b, B: Brush> parley_engine::FontSelector for FontSelector<'a, 'b, B> {
             // RINCH (rinch #3380, #3700): with the style's optical size, if the font has the
             // axis: the size this font is used at.
             let synthesis = match style.font_size_adjust {
-                None => style.synthesis_for(font.synthesis, scale),
+                None => style.synthesis_for(font.synthesis),
                 Some(_) => {
                     let instance = FontInstance {
                         font: FontData {
@@ -551,10 +551,11 @@ impl<'a, 'b, B: Brush> parley_engine::FontSelector for FontSelector<'a, 'b, B> {
         options: &ShapeOptions<'_>,
         font: &FontInstance,
         style_index: u16,
-    ) -> f32 {
+    ) -> UsedSize {
         let style = &self.styles[usize::from(style_index)];
+        // RINCH (rinch #3860): text with no adjustment is drawn at Chrome's sizes too.
         let Some(adjust) = style.font_size_adjust else {
-            return options.font_size;
+            return UsedSize::made_at(style.css_font_size).scaled(self.scale);
         };
         self.adjusted
             .iter()
@@ -567,7 +568,7 @@ impl<'a, 'b, B: Brush> parley_engine::FontSelector for FontSelector<'a, 'b, B> {
                     && a.font.font.data.id() == font.font.data.id()
                     && a.synthesis == font.synthesis
             })
-            .map_or(options.font_size, |a| a.used_size)
+            .map_or(UsedSize::unadjusted(options.font_size), |a| a.used_size)
     }
 }
 
@@ -584,8 +585,8 @@ struct AdjustedFont {
     variations: usize,
     /// The synthesis the font is shaped with ([`ResolvedStyle::font_at`]).
     synthesis: fontique::Synthesis,
-    /// The size the font is used at, in layout units.
-    used_size: f32,
+    /// The sizes the font is used at, in layout units.
+    used_size: UsedSize,
 }
 
 /// RINCH (rinch #3700): the synthesis `font` is shaped with in `style` ([`ResolvedStyle::font_at`]),
@@ -599,7 +600,7 @@ fn adjusted_synthesis<B: Brush>(
     scale: f32,
 ) -> fontique::Synthesis {
     let Some(adjust) = style.font_size_adjust else {
-        return style.synthesis_for(font.synthesis, scale);
+        return style.synthesis_for(font.synthesis);
     };
     let found = adjusted.iter().find(|a| {
         a.adjust == adjust

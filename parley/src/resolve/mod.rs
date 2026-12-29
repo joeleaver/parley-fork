@@ -142,7 +142,7 @@ impl ResolveContext {
         use ResolvedProperty::*;
         match property {
             StyleProperty::FontFamily(value) => FontFamily(self.resolve_font_family(fcx, value)),
-            StyleProperty::FontSize(value) => FontSize(*value * scale),
+            StyleProperty::FontSize(value) => FontSize(*value * scale, *value),
             StyleProperty::FontWidth(value) => FontWidth(*value),
             StyleProperty::FontStyle(value) => FontStyle(*value),
             StyleProperty::FontWeight(value) => FontWeight(*value),
@@ -186,6 +186,7 @@ impl ResolveContext {
             parent: 0,
             font_family: self.resolve_font_family(fcx, &raw_style.font_family),
             font_size: raw_style.font_size * scale,
+            css_font_size: raw_style.font_size,
             font_width: raw_style.font_width,
             font_style: raw_style.font_style,
             font_weight: raw_style.font_weight,
@@ -358,8 +359,8 @@ impl ResolveContext {
 pub(crate) enum ResolvedProperty<B: Brush> {
     /// `font-family`.
     FontFamily(Resolved<FamilyId>),
-    /// Font size.
-    FontSize(f32),
+    /// Font size, in layout units and in unscaled pixels (RINCH, rinch #3860).
+    FontSize(f32, f32),
     /// Font width.
     FontWidth(FontWidth),
     /// Font style.
@@ -428,6 +429,10 @@ pub(crate) struct ResolvedStyle<B: Brush> {
     pub(crate) font_family: Resolved<FamilyId>,
     /// Font size.
     pub(crate) font_size: f32,
+    /// RINCH (rinch #3860): the font size in unscaled pixels, as given. Not
+    /// [`Self::font_size`] over the scale, which can be an ulp off it and so in another whole
+    /// hundredth (16px at a scale of 1.1 comes back as 15.999999px).
+    pub(crate) css_font_size: f32,
     /// Font width.
     pub(crate) font_width: FontWidth,
     /// Font style.
@@ -476,32 +481,28 @@ pub(crate) struct ResolvedStyle<B: Brush> {
 
 impl<B: Brush> ResolvedStyle<B> {
     /// RINCH (rinch #3380): the optical size a face with an `opsz` axis is set to, the font size
-    /// in unscaled pixels (`scale` is the layout's), or `None` under
-    /// `font-optical-sizing: none`.
-    pub(crate) fn optical_size(&self, scale: f32) -> Option<f32> {
+    /// in unscaled pixels, or `None` under `font-optical-sizing: none`.
+    pub(crate) fn optical_size(&self) -> Option<f32> {
         match self.font_optical_sizing {
-            crate::style::FontOpticalSizing::Auto => Some(self.font_size / scale),
+            crate::style::FontOpticalSizing::Auto => Some(self.css_font_size),
             crate::style::FontOpticalSizing::None => None,
         }
     }
 
     /// RINCH (rinch #3380): `synthesis` with this style's optical size, see
     /// [`fontique::Synthesis::with_optical_size`].
-    pub(crate) fn synthesis_for(
-        &self,
-        synthesis: fontique::Synthesis,
-        scale: f32,
-    ) -> fontique::Synthesis {
-        match self.optical_size(scale) {
+    pub(crate) fn synthesis_for(&self, synthesis: fontique::Synthesis) -> fontique::Synthesis {
+        match self.optical_size() {
             Some(size) => synthesis.with_optical_size(size),
             None => synthesis,
         }
     }
 
-    /// RINCH (rinch #3700): the size `font` (its synthesis the one its face was matched with)
-    /// is used at in this style, and its synthesis with the optical size of that size
-    /// ([`Self::synthesis_for`]): the style's font size, or under a `font-size-adjust` the
-    /// size that adjusts this font on its own aspect ([`crate::FontSizeAdjust::used_size`]).
+    /// RINCH (rinch #3700, #3860): the sizes `font` (its synthesis the one its face was matched
+    /// with) is used at in this style, in layout units, and its synthesis with the optical size
+    /// of that size ([`Self::synthesis_for`]): Chrome's for the style's font size
+    /// ([`crate::UsedSize::made_at`]), or under a `font-size-adjust` those that adjust this font
+    /// on its own aspect ([`crate::FontSizeAdjust::used_size`]).
     /// `scale` is the layout's; `used_sizes` the context's kept answers (rinch #3781).
     pub(crate) fn font_at(
         &self,
@@ -509,9 +510,10 @@ impl<B: Brush> ResolvedStyle<B> {
         font: &parley_engine::FontInstance,
         variations: &[FontVariation],
         scale: f32,
-    ) -> (fontique::Synthesis, f32) {
+    ) -> (fontique::Synthesis, crate::UsedSize) {
         let Some(adjust) = self.font_size_adjust else {
-            return (self.synthesis_for(font.synthesis, scale), self.font_size);
+            let used = crate::UsedSize::made_at(self.css_font_size).scaled(scale);
+            return (self.synthesis_for(font.synthesis), used);
         };
         let optical = self.font_optical_sizing == crate::style::FontOpticalSizing::Auto;
         let used = used_sizes.used_size(
@@ -519,7 +521,7 @@ impl<B: Brush> ResolvedStyle<B> {
             &font.font,
             font.synthesis,
             variations,
-            self.font_size / scale,
+            self.css_font_size,
             scale,
             optical,
         );
@@ -530,7 +532,7 @@ impl<B: Brush> ResolvedStyle<B> {
         } else {
             font.synthesis
         };
-        (synthesis, used.size * scale)
+        (synthesis, used.scaled(scale))
     }
 
     /// Applies the specified property to this style.
@@ -538,7 +540,10 @@ impl<B: Brush> ResolvedStyle<B> {
         use ResolvedProperty::*;
         match property {
             FontFamily(value) => self.font_family = value,
-            FontSize(value) => self.font_size = value,
+            FontSize(value, css) => {
+                self.font_size = value;
+                self.css_font_size = css;
+            }
             FontWidth(value) => self.font_width = value,
             FontStyle(value) => self.font_style = value,
             FontWeight(value) => self.font_weight = value,
@@ -574,7 +579,7 @@ impl<B: Brush> ResolvedStyle<B> {
         use ResolvedProperty::*;
         match property {
             FontFamily(value) => self.font_family == *value,
-            FontSize(value) => nearly_eq(self.font_size, *value),
+            FontSize(value, _) => nearly_eq(self.font_size, *value),
             FontWidth(value) => self.font_width == *value,
             FontStyle(value) => self.font_style == *value,
             FontWeight(value) => self.font_weight == *value,
