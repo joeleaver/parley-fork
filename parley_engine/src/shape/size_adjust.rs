@@ -41,10 +41,12 @@
 //!   in 7 of 1764 cases), so a search starts with no fonts, as an element alone on a page does.
 //! - Measured on the axis face with one `FontFace` per case, over 441 cases per basis and value
 //!   of `font-optical-sizing` (9 sizes from 10 to 64px, factors 0.45 to 0.75 in steps of 1/160),
-//!   this gives Chrome's drawn size exactly in all 441 `ch-width` and `ex-height` cases under
-//!   `auto`, all 441 `ch-width` under `none` and 440 `ex-height` (16px `0.49375`, 1/64 px
-//!   over). The steps before (an advance unrounded at the 1/64 px size, one step under `none`,
-//!   no fonts kept) gave 423, 441, 266 and 440.
+//!   this gives Chrome's drawn size exactly in all 441 `ch-width` cases under `auto` and under
+//!   `none`, in all 441 `ex-height` ones under `none`, and in 439 under `auto` (12px `0.7` and
+//!   16px `0.525`, 1/64 px under: a height's aspect is computed as the font-relative unit is, so
+//!   that `from-font` changes no size, rinch #3864, and no one form gives Chrome's answer in
+//!   every case). The steps before (an advance unrounded at the 1/64 px size, one step under
+//!   `none`, no fonts kept) gave 423, 441, 266 and 440.
 //! - It is read where the font is drawn: at its synthesis (a bold's `wght` moves it), its optical
 //!   size and the author's `font-variation-settings` after them (an `"opsz" 72` there moves it,
 //!   and fixes the optical size). Chrome 159 reads its `ex` and `ch` units without the
