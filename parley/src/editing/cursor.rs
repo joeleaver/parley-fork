@@ -298,13 +298,14 @@ impl Cursor {
                 Some(_) => {}
                 None => {
                     let last = layout.get(layout.len().checked_sub(1)?)?;
+                    if hard_break.path().line_index() != last.index as usize {
+                        return Some(CaretAnchor::LineEdge(last, false));
+                    }
                     // A break that starts no line, as a paragraph's last `<br>`, has the caret
                     // before it.
-                    return Some(if hard_break.path().line_index() == last.index as usize {
-                        CaretAnchor::Cluster(hard_break, hard_break.is_rtl())
-                    } else {
-                        CaretAnchor::LineEdge(last, false)
-                    });
+                    let index = hard_break.text_range().start;
+                    let affinity = Affinity::Downstream;
+                    return Self { index, affinity }.anchor(layout);
                 }
             }
         }
