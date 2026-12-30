@@ -600,7 +600,9 @@ pub(crate) fn line_edge_caret<'a, B: Brush>(
 ///   its bidi level is not the paragraph's, the line's logical start or end, which is drawn at that
 ///   edge, as in Blink: left of `abc` in a right-to-left paragraph is after the `c`, and on the
 ///   `c`'s right half is before the `a`. Edges of inline elements ([`crate::InlineEdges`]) between
-///   the text and the line's edge change nothing.
+///   the text and the line's edge change nothing;
+/// - at or past the cluster's side, among edges of inline elements, the position beside the text
+///   beyond them where that has a lower level: the caret there is drawn against the cluster.
 pub fn position_at_cluster<B: Brush>(
     cluster: &Cluster<'_, B>,
     side: ClusterSide,
@@ -610,6 +612,13 @@ pub fn position_at_cluster<B: Brush>(
     let is_left = side == ClusterSide::Left;
     if let Some(at) = line_edge_hit(cluster, is_left, x) {
         at
+    } else if let Some(neighbour) = beyond(cluster, is_left, x) {
+        let facing = if is_left {
+            ClusterSide::Right
+        } else {
+            ClusterSide::Left
+        };
+        position_at_cluster(&neighbour, facing, x)
     } else if cluster.is_hard_line_break()
         || is_left != cluster.is_rtl()
         || !cluster.is_rtl() && cluster.is_line_break() == Some(BreakReason::Explicit)
@@ -634,6 +643,23 @@ pub(crate) fn is_drawn_at_line_edge<B: Brush>(cluster: &Cluster<'_, B>, right: b
     } else {
         range.end == line_content_end(&line)
     }
+}
+
+/// RINCH (rinch #3870): the cluster beyond the side of `cluster` that `x` is at or past, where it is
+/// of a lower bidi level.
+fn beyond<'a, B: Brush>(cluster: &Cluster<'a, B>, is_left: bool, x: f32) -> Option<Cluster<'a, B>> {
+    let left = cluster.visual_offset()? + cluster.line().metrics().inline_min_coord;
+    let (is_past, neighbour) = if is_left {
+        (x <= left + 0.01, cluster.previous_visual())
+    } else {
+        let right = left + cluster.advance();
+        (x >= right - 0.01, cluster.next_visual())
+    };
+    neighbour.filter(|n| {
+        is_past
+            && n.path().line_index() == cluster.path().line_index()
+            && n.run().bidi_level() < cluster.run().bidi_level()
+    })
 }
 
 fn line_edge_hit<B: Brush>(
