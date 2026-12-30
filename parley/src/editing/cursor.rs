@@ -310,9 +310,17 @@ impl Cursor {
             }
         }
         let up = before.filter(|_| self.affinity == Affinity::Upstream);
+        let beside = |cluster: &Cluster<'a, B>| {
+            [before, down]
+                .iter()
+                .flatten()
+                .any(|c| c.path() == cluster.path())
+        };
         let (cluster, right) = match self.visual_clusters(layout) {
+            // Edges of inline elements can be between the two: the caret is before them where the
+            // position is the left cluster's too, and else beside its own.
             [Some(left), Some(right)] => {
-                if left.path().line_index() == right.path().line_index() {
+                if left.path().line_index() == right.path().line_index() && beside(&left) {
                     (left, true)
                 } else {
                     let (own, trailing) = match (up, down) {
