@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use core_maths::CoreFloat;
 use parlance::BidiLevel;
 
-use crate::inline_edges::{reorder_with_edges, split_break};
+use crate::inline_edges::{EdgeElements, reorder_with_edges, split_break};
 use crate::layout::Style;
 use crate::layout::data::{AlignedSubtreeOffset, run_box_metrics};
 use crate::layout::spacing::{EffectiveSpacing, Justification, is_word_separator};
@@ -2605,6 +2605,13 @@ fn hanging_whitespace<B: Brush>(
         match line_item.kind {
             LayoutItemKind::InlineBox => {
                 let item = &layout.data.inline_boxes[line_item.index].inline_box;
+
+                // RINCH (rinch #3870): on a line whose edges stand around what their elements hold,
+                // white space at the line's end is outside an end edge pushed after it.
+                let is_inside = |edges: &EdgeElements| edges.is_inside_trailing(line_item.index);
+                if layout.data.inline_edges.as_deref().is_some_and(is_inside) {
+                    continue;
+                }
 
                 // Inline boxes don't hang.
                 if item.kind == InlineBoxKind::InFlow {

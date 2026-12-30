@@ -117,6 +117,15 @@ impl EdgeElements {
         self.element_of[index] != NO_ELEMENT
     }
 
+    /// Whether box `index` is an edge that ends its element and stands inside the white space at
+    /// its line's end that the element holds.
+    pub(crate) fn is_inside_trailing(&self, index: usize) -> bool {
+        let element = self.element_of[index];
+        self.elements
+            .get(element as usize)
+            .is_some_and(|e| !e.starts_with(index) && !e.keeps_trailing_spaces)
+    }
+
     /// Whether an element with an edge starts at its right, whatever the direction of its text.
     pub(crate) fn any_starts_right(&self) -> bool {
         self.elements
