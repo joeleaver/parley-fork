@@ -93,61 +93,9 @@ impl<'a, B: Brush> Cluster<'a, B> {
         let mut line_index = 0;
         if let Some((index, line)) = layout.line_for_offset(y) {
             line_index = index;
-            let mut offset = line.metrics().offset + line.metrics().inline_min_coord;
-            // RINCH (rinch #3870): the edges of inline elements after the text are no end of it.
-            let last_run_index = line.text_end_item();
-            // RINCH (rinch #3870): where two clusters meet, the left one is the answer, unless its
-            // position there is drawn elsewhere.
-            let mut meeting = None;
-            for item in line.items_nonpositioned() {
-                match item {
-                    LineItem::Run(run) => {
-                        let is_last_run = run.index as usize == last_run_index;
-                        let run_advance = run.advance();
-                        if x > offset + run_advance && (exact || !is_last_run) {
-                            offset += run_advance;
-                            continue;
-                        }
-                        for cluster in run.visual_clusters() {
-                            let is_last_cluster = is_last_run && cluster.is_line_right_end_of_run();
-                            let cluster_advance = cluster.advance();
-                            let edge = offset;
-                            offset += cluster_advance;
-                            if x > offset && (exact || !is_last_cluster) {
-                                continue;
-                            }
-                            if let Some(left) = meeting.take()
-                                && edge > x + 0.01
-                            {
-                                return Some((left, ClusterSide::Right));
-                            }
-                            if !exact
-                                && !is_last_cluster
-                                && cluster_advance > 0.
-                                && x > offset - 0.01
-                                && is_drawn_at_line_edge(&cluster, true)
-                            {
-                                meeting = Some(cluster);
-                                continue;
-                            }
-                            if x < edge && exact {
-                                continue;
-                            }
-                            let side = if x <= edge + cluster_advance * 0.5 {
-                                ClusterSide::Left
-                            } else {
-                                ClusterSide::Right
-                            };
-                            return Some((cluster, side));
-                        }
-                    }
-                    LineItem::InlineBox(inline_box) => {
-                        offset += inline_box.width;
-                    }
-                }
-            }
-            if let Some(left) = meeting {
-                return Some((left, ClusterSide::Right));
+            let found = Self::on_line(&line, x, exact);
+            if found.is_some() {
+                return found;
             }
         }
         if y <= 0.0 && !exact {
@@ -157,6 +105,71 @@ impl<'a, B: Brush> Cluster<'a, B> {
         } else {
             None
         }
+    }
+
+    /// RINCH (rinch #3870): [`Self::from_point`] on one line, whose boxes can overlap others', so
+    /// no y names it.
+    pub fn from_line_x(line: &Line<'a, B>, x: f32) -> Option<(Self, ClusterSide)> {
+        Self::on_line(line, x, false)
+    }
+
+    /// The cluster of `line` at `x`, and the side of it `x` is on: with `exact` only one under it,
+    /// else the nearest at the ends of the line's text.
+    fn on_line(line: &Line<'a, B>, x: f32, exact: bool) -> Option<(Self, ClusterSide)> {
+        let mut offset = line.metrics().offset + line.metrics().inline_min_coord;
+        // RINCH (rinch #3870): the edges of inline elements after the text are no end of it.
+        let last_run_index = line.text_end_item();
+        // RINCH (rinch #3870): where two clusters meet, the left one is the answer, unless its
+        // position there is drawn elsewhere.
+        let mut meeting = None;
+        for item in line.items_nonpositioned() {
+            match item {
+                LineItem::Run(run) => {
+                    let is_last_run = run.index as usize == last_run_index;
+                    let run_advance = run.advance();
+                    if x > offset + run_advance && (exact || !is_last_run) {
+                        offset += run_advance;
+                        continue;
+                    }
+                    for cluster in run.visual_clusters() {
+                        let is_last_cluster = is_last_run && cluster.is_line_right_end_of_run();
+                        let cluster_advance = cluster.advance();
+                        let edge = offset;
+                        offset += cluster_advance;
+                        if x > offset && (exact || !is_last_cluster) {
+                            continue;
+                        }
+                        if let Some(left) = meeting.take()
+                            && edge > x + 0.01
+                        {
+                            return Some((left, ClusterSide::Right));
+                        }
+                        if !exact
+                            && !is_last_cluster
+                            && cluster_advance > 0.
+                            && x > offset - 0.01
+                            && is_drawn_at_line_edge(&cluster, true)
+                        {
+                            meeting = Some(cluster);
+                            continue;
+                        }
+                        if x < edge && exact {
+                            continue;
+                        }
+                        let side = if x <= edge + cluster_advance * 0.5 {
+                            ClusterSide::Left
+                        } else {
+                            ClusterSide::Right
+                        };
+                        return Some((cluster, side));
+                    }
+                }
+                LineItem::InlineBox(inline_box) => {
+                    offset += inline_box.width;
+                }
+            }
+        }
+        meeting.map(|left| (left, ClusterSide::Right))
     }
 
     /// Returns the line that contains the cluster.
