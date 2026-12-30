@@ -47,7 +47,8 @@ impl<'a, B: Brush> Line<'a, B> {
     /// RINCH (rinch #3870): the x, from the line's start as [`Cluster::visual_offset`]'s is, where
     /// the line's content starts or ends (`end`) in its paragraph's direction, without whitespace
     /// that hangs there or the edges of inline elements ([`InlineEdges`](crate::InlineEdges)): where
-    /// a cursor there is drawn beside text that runs against the paragraph.
+    /// a cursor there is drawn beside text that runs against the paragraph. A layout whose text and
+    /// elements all run left to right keeps no edges, and counts theirs as content.
     ///
     /// [`Cluster::visual_offset`]: crate::layout::Cluster::visual_offset
     pub fn content_edge(&self, end: bool) -> f32 {

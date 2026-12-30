@@ -310,14 +310,32 @@ impl Cursor {
                 }
             }
         }
-        let on_one_line = |a: &Cluster<'_, B>, b: &Cluster<'_, B>| {
-            a.path().line_index() == b.path().line_index()
-                && a.run().bidi_level() == b.run().bidi_level()
-        };
-        // Between two clusters that run on in one direction both affinities are one place, after
-        // the first: edges of inline elements can be between the two.
+        let on_one_line =
+            |a: &Cluster<'_, B>, b: &Cluster<'_, B>| a.path().line_index() == b.path().line_index();
+        let level = |c: &Cluster<'_, B>| c.run().bidi_level();
+        // Edges of inline elements can be between the two clusters, or beside them. Where the text
+        // runs on in one direction both affinities are one place, after the first.
         let (cluster, trailing) = match (before, down) {
-            (Some(up), Some(down)) if on_one_line(&up, &down) => (up, true),
+            (Some(up), Some(down)) if on_one_line(&up, &down) && level(&up) == level(&down) => {
+                (up, true)
+            }
+            // Past text of a higher level: before the second, and against that text.
+            (Some(up), Some(down))
+                if self.affinity == Affinity::Downstream
+                    && on_one_line(&up, &down)
+                    && level(&up) > level(&down) =>
+            {
+                let is_rtl = down.is_rtl();
+                let beside = if is_rtl {
+                    down.next_visual()
+                } else {
+                    down.previous_visual()
+                };
+                return Some(match beside.filter(|c| on_one_line(c, &down)) {
+                    Some(beside) => CaretAnchor::Cluster(beside, !is_rtl),
+                    None => CaretAnchor::Cluster(down, is_rtl),
+                });
+            }
             (Some(up), _) if self.affinity == Affinity::Upstream => (up, true),
             (_, Some(down)) => (down, false),
             (Some(up), None) => (up, true),
