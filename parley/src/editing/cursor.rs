@@ -310,17 +310,20 @@ impl Cursor {
             }
         }
         let up = before.filter(|_| self.affinity == Affinity::Upstream);
-        let beside = |cluster: &Cluster<'a, B>| {
-            [before, down]
-                .iter()
-                .flatten()
-                .any(|c| c.path() == cluster.path())
+        // Whether the position at the cluster's right side is this one.
+        let is_right_of = |cluster: &Cluster<'a, B>| {
+            let range = cluster.text_range();
+            let at = match cluster.is_rtl() {
+                true => range.start,
+                false => range.end,
+            };
+            self.index == at
         };
         let (cluster, right) = match self.visual_clusters(layout) {
-            // Edges of inline elements can be between the two: the caret is before them where the
+            // Edges of inline elements can be between the two: the caret is left of them where the
             // position is the left cluster's too, and else beside its own.
             [Some(left), Some(right)] => {
-                if left.path().line_index() == right.path().line_index() && beside(&left) {
+                if left.path().line_index() == right.path().line_index() && is_right_of(&left) {
                     (left, true)
                 } else {
                     let (own, trailing) = match (up, down) {
@@ -566,11 +569,18 @@ fn line_edge_hit<B: Brush>(
     x: f32,
 ) -> Option<(usize, Affinity)> {
     let line = cluster.line();
-    if cluster.run().bidi_level() == line.base_level() || !cluster.is_outermost(!is_left) {
+    if cluster.run().bidi_level() == line.base_level() {
         return None;
     }
     // The left edge is the line's start in a left-to-right paragraph, its end in a right-to-left one.
     let is_end = is_left == line.is_rtl();
+    // A line beside a float starts at `inline_min_coord`, which no x here counts.
+    let float = line.metrics().inline_min_coord;
+    let edge = line_edge_x(&line, is_end) + float;
+    let is_past = |at: f32| is_left && x <= at + 0.01 || !is_left && x >= at - 0.01;
+    if !cluster.is_outermost(!is_left, is_past(edge)) {
+        return None;
+    }
     let touches_edge = if is_left {
         cluster.is_start_of_line()
     } else {
@@ -578,9 +588,7 @@ fn line_edge_hit<B: Brush>(
     };
     if !touches_edge && !is_drawn_at_line_edge(cluster, !is_left) {
         let text = cluster.visual_offset()? + if is_left { 0. } else { cluster.advance() };
-        // A line beside a float starts at `inline_min_coord`, which neither x counts.
-        let middle = (text + line_edge_x(&line, is_end)) * 0.5 + line.metrics().inline_min_coord;
-        if is_left && x > middle + 0.01 || !is_left && x < middle - 0.01 {
+        if !is_past((text + float + edge) * 0.5) {
             return None;
         }
     }

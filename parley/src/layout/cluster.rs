@@ -117,8 +117,8 @@ impl<'a, B: Brush> Cluster<'a, B> {
     /// else the nearest at the ends of the line's text.
     fn on_line(line: &Line<'a, B>, x: f32, exact: bool) -> Option<(Self, ClusterSide)> {
         let mut offset = line.metrics().offset + line.metrics().inline_min_coord;
-        // RINCH (rinch #3870): the edges of inline elements after the text are no end of it.
-        let last_run_index = line.text_end_item();
+        // RINCH (rinch #3870): the inline boxes after the text are no end of it.
+        let last_run_index = line.last_run_item();
         // RINCH (rinch #3870): where two clusters meet, the left one is the answer, unless its
         // position there is drawn elsewhere.
         let mut meeting = None;
@@ -344,8 +344,9 @@ impl<'a, B: Brush> Cluster<'a, B> {
     }
 
     /// RINCH (rinch #3870): whether nothing but edges of inline elements and the hard break stands
-    /// between the cluster and the right (or left) end of its line.
-    pub(crate) fn is_outermost(&self, right: bool) -> bool {
+    /// between the cluster and the right (or left) end of its line; with `past_boxes`, nothing but
+    /// inline boxes and the hard break.
+    pub(crate) fn is_outermost(&self, right: bool, past_boxes: bool) -> bool {
         let line = self.line();
         let index = self.run.index as usize;
         let is_break = |i| {
@@ -358,7 +359,8 @@ impl<'a, B: Brush> Cluster<'a, B> {
         } else {
             (self.is_line_left_end_of_run(), 0..index)
         };
-        at_end && beyond.all(|i| line.is_edge_item(i) || is_break(i))
+        let is_box = |i| past_boxes && matches!(line.item(i), Some(LineItem::InlineBox(_)));
+        at_end && beyond.all(|i| line.is_edge_item(i) || is_break(i) || is_box(i))
     }
 
     /// If the cluster as at the end of the line, returns the reason

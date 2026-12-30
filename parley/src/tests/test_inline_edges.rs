@@ -414,6 +414,8 @@ fn a_caret_beside_edges_maps_back_to_itself() {
             "α[Ab\nA]cα",
             "a[A[Bα\nB]A]\n[Cb αC]\nαβ",
             "\n[AαA]\n",
+            "αβ[Aγ A]b[Bαβ ab 12B]",
+            "#12 αβ [Aγ\nA]12 b#",
         ] {
             let (layout, _, text) = build(base, false, markup);
             for at in text.char_indices().map(|(i, _)| i).chain([text.len()]) {
@@ -425,16 +427,13 @@ fn a_caret_beside_edges_maps_back_to_itself() {
                     let line = text[..at].matches('\n').count();
                     let what = format!("{base:?} {markup:?} {at} {affinity:?} {drawn:?}");
                     assert_eq!((drawn.y0 / 30.).round() as usize, line, "{what}");
-                    // Where two characters meet, on one side of the caret or the other.
-                    let back = [-0.5, 0.5].into_iter().any(|by| {
-                        let x = drawn.x0 as f32 + by;
-                        let hit = Cursor::from_point(&layout, x, drawn.y0 as f32 + 15.);
-                        [Affinity::Downstream, Affinity::Upstream]
-                            .into_iter()
-                            .map(|a| caret(hit.index(), a))
-                            .any(|b| (b.x0 - drawn.x0).abs() < 0.1 && b.y0 == drawn.y0)
-                    });
-                    assert!(back, "{what}");
+                    let (x, y) = (drawn.x0 as f32, drawn.y0 as f32 + 15.);
+                    let hit = Cursor::from_point(&layout, x, y);
+                    let back = [Affinity::Downstream, Affinity::Upstream]
+                        .into_iter()
+                        .map(|a| caret(hit.index(), a))
+                        .any(|b| (b.x0 - drawn.x0).abs() < 0.1 && b.y0 == drawn.y0);
+                    assert!(back, "{what}: {hit:?}");
                 }
             }
         }

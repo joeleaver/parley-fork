@@ -71,12 +71,13 @@ impl<'a, B: Brush> Line<'a, B> {
                 .is_some_and(|edges| edges.is_edge(item.index))
     }
 
-    /// RINCH (rinch #3870): the index of the line's last item but for the edges of inline elements
-    /// after it.
-    pub(crate) fn text_end_item(&self) -> usize {
-        (0..self.len())
-            .rev()
-            .find(|&i| !self.is_edge_item(i))
+    /// RINCH (rinch #3870): the index of the line's last run, whatever inline boxes are after it: a
+    /// point past the line's text is at that run's end.
+    pub(crate) fn last_run_item(&self) -> usize {
+        let items = &self.layout.data.line_items[self.data.item_range.clone()];
+        items
+            .iter()
+            .rposition(|item| item.kind == LayoutItemKind::TextRun)
             .unwrap_or(0)
     }
 
