@@ -319,20 +319,21 @@ impl Cursor {
             (Some(up), Some(down)) if on_one_line(&up, &down) && level(&up) == level(&down) => {
                 (up, true)
             }
-            // Past text of a higher level, a hard break is what the caret is against.
+            // Text of a higher level, and the hard break after it.
             (Some(up), Some(down))
-                if down.is_hard_line_break()
-                    && on_one_line(&up, &down)
-                    && level(&up) > level(&down) =>
+                if on_one_line(&up, &down)
+                    && level(&up) > level(&down)
+                    && is_against_break(&up, Some(&down)) =>
             {
                 (down, false)
             }
-            // Past an element's edge after text of a higher level: against that text.
+            // Past an element's edge after text of a higher level, or before the white space a line
+            // ends with: against that text.
             (Some(up), Some(down))
                 if self.affinity == Affinity::Downstream
                     && on_one_line(&up, &down)
                     && level(&up) > level(&down)
-                    && has_edge_at(layout, self.index) =>
+                    && (has_edge_at(layout, self.index) || ends_in_space(&down)) =>
             {
                 let is_rtl = down.is_rtl();
                 let beside = if is_rtl {
@@ -529,14 +530,39 @@ fn has_edge_at<B: Brush>(layout: &Layout<B>, byte: usize) -> bool {
     })
 }
 
+/// RINCH (rinch #3870): whether `line`'s text from `cluster` on is white space, which the line ends
+/// with.
+fn ends_in_space<B: Brush>(cluster: &Cluster<'_, B>) -> bool {
+    let line = cluster.path().line_index();
+    core::iter::successors(Some(*cluster), Cluster::next_logical)
+        .take_while(|c| c.path().line_index() == line)
+        .all(|c| c.is_space_or_nbsp())
+}
+
+/// RINCH (rinch #3870): whether a caret after `last` is against the hard break `next`, past the
+/// edges between, and not against `last`: where `last` runs the paragraph's way at a higher level
+/// (digits after right-to-left text, in a left-to-right paragraph) and the line's text ends with it
+/// visually too, as Blink draws it.
+fn is_against_break<B: Brush>(last: &Cluster<'_, B>, next: Option<&Cluster<'_, B>>) -> bool {
+    let line = last.line();
+    let is_rtl = line.is_rtl();
+    let x = |c: &Cluster<'_, B>| {
+        let at = c.visual_offset().unwrap_or_default();
+        if is_rtl { at } else { at + c.advance() }
+    };
+    next.is_some_and(Cluster::is_hard_line_break)
+        && last.is_rtl() == is_rtl
+        && (x(last) - line_edge_x(&line, true)).abs() < 0.05
+}
+
 /// RINCH (rinch #2950): the line `cursor` stands at the logical start or end of, and which, when the
 /// text beside it there has a bidi level other than the line's paragraph's. Such a caret is drawn
 /// at the line's edge in the paragraph's direction, as Blink draws it: in a right-to-left paragraph
 /// a caret before the first letter of `abc` (or of `abc אב`) is at the line's right, its start, not
 /// at the `a`'s left, and one after the `c` at its left. Where the levels agree the two are the
 /// same place. A caret at a soft wrap goes by its affinity, as everywhere: upstream it ends the
-/// line above, downstream it starts the line below. Before a hard break the caret is against the
-/// break, which has the paragraph's level: past every edge the text ends with.
+/// line above, downstream it starts the line below. See
+/// [`is_against_break`] for a line that ends in a hard break.
 pub(crate) fn line_edge_caret<'a, B: Brush>(
     cursor: Cursor,
     layout: &'a Layout<B>,
@@ -555,7 +581,7 @@ pub(crate) fn line_edge_caret<'a, B: Brush>(
     }
     if let Some(u) = &up
         && !u.is_hard_line_break()
-        && !down.as_ref().is_some_and(Cluster::is_hard_line_break)
+        && !is_against_break(u, down.as_ref())
         && cursor.index == line_content_end(&u.line())
         && (cursor.affinity == Affinity::Upstream || breaks(&down))
         && other_level(u)
