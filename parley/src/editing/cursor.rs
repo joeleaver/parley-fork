@@ -261,40 +261,65 @@ impl Cursor {
     ///
     /// The `width` parameter defines the width of the resulting rectangle.
     pub fn geometry<B: Brush>(&self, layout: &Layout<B>, width: f32) -> BoundingBox {
-        // RINCH (rinch #2950): at a line's logical edge, beside text of another direction.
-        if let Some((line, end)) = line_edge_caret(*self, layout) {
-            return line_rect(&line, line_edge_x(&line, end), width);
+        match self.anchor(layout) {
+            Some(CaretAnchor::LineEdge(line, end)) => {
+                line_rect(&line, line_edge_x(&line, end), width)
+            }
+            Some(CaretAnchor::Cluster(cluster, right)) => cursor_rect(&cluster, right, width),
+            None => last_line_cursor_rect(layout, width),
         }
-        // RINCH (rinch #3870): the cursor is on the line of the text it belongs to, whichever
-        // items stand at the ends of the lines: after a hard break that is the line below it.
+    }
+
+    /// RINCH (rinch #3870): the index of the line [`Self::geometry`] draws the cursor on. Line
+    /// boxes can overlap, so its y does not name one.
+    pub fn line_index<B: Brush>(&self, layout: &Layout<B>) -> Option<usize> {
+        match self.anchor(layout) {
+            Some(CaretAnchor::LineEdge(line, _)) => Some(line.index as usize),
+            Some(CaretAnchor::Cluster(cluster, _)) => Some(cluster.path().line_index()),
+            None => layout.len().checked_sub(1),
+        }
+    }
+
+    /// RINCH (rinch #3870): what the cursor is drawn against: the text it belongs to, on that
+    /// text's line, whichever items stand at the ends of the lines. After a hard break that is the
+    /// line below it. `None` in a layout with no text.
+    fn anchor<'a, B: Brush>(self, layout: &'a Layout<B>) -> Option<CaretAnchor<'a, B>> {
+        // RINCH (rinch #2950): at a line's logical edge, beside text of another direction.
+        if let Some((line, end)) = line_edge_caret(self, layout) {
+            return Some(CaretAnchor::LineEdge(line, end));
+        }
         let before = self.upstream_cluster(layout);
         let below_break = before.as_ref().is_some_and(Cluster::is_hard_line_break);
         let up = before.filter(|_| self.affinity == Affinity::Upstream);
-        match self.downstream_cluster(layout) {
+        let down = self.downstream_cluster(layout);
+        match &down {
             Some(down) if below_break && up.is_some() => {
-                return cursor_rect(&down, down.is_rtl(), width);
+                return Some(CaretAnchor::Cluster(*down, down.is_rtl()));
             }
-            None if below_break && let Some(last) = layout.get(layout.len().saturating_sub(1)) => {
-                return line_rect(&last, line_edge_x(&last, false), width);
+            None if below_break => {
+                let last = layout.get(layout.len().checked_sub(1)?)?;
+                return Some(CaretAnchor::LineEdge(last, false));
             }
             _ => {}
         }
-        match self.visual_clusters(layout) {
+        let (cluster, right) = match self.visual_clusters(layout) {
             [Some(left), Some(right)] => {
                 if left.path().line_index() == right.path().line_index() {
-                    return cursor_rect(&left, true, width);
+                    (left, true)
+                } else {
+                    let (own, trailing) = match (up, down) {
+                        (Some(up), _) => (up, true),
+                        (None, Some(down)) => (down, false),
+                        (None, None) => (left, true),
+                    };
+                    (own, trailing != own.is_rtl())
                 }
-                let (own, trailing) = match (up, self.downstream_cluster(layout)) {
-                    (Some(up), _) => (up, true),
-                    (None, Some(down)) => (down, false),
-                    (None, None) => (left, true),
-                };
-                cursor_rect(&own, trailing != own.is_rtl(), width)
             }
-            [Some(left), _] => cursor_rect(&left, true, width),
-            [_, Some(right)] => cursor_rect(&right, false, width),
-            _ => last_line_cursor_rect(layout, width),
-        }
+            [Some(left), None] => (left, true),
+            [None, Some(right)] => (right, false),
+            [None, None] => return None,
+        };
+        Some(CaretAnchor::Cluster(cluster, right))
     }
 
     /// Returns the pair of clusters that logically bound the cursor
@@ -375,6 +400,14 @@ impl Cursor {
 }
 
 // ---
+
+/// RINCH (rinch #3870): what a cursor is drawn against.
+enum CaretAnchor<'a, B: Brush> {
+    /// The start or end (`true`) of the line, in its paragraph's direction.
+    LineEdge(Line<'a, B>, bool),
+    /// The left or right (`true`) side of the cluster.
+    Cluster(Cluster<'a, B>, bool),
+}
 
 fn affinity_for_dir(is_rtl: bool, moving_right: bool) -> Affinity {
     match (is_rtl, moving_right) {
@@ -508,7 +541,8 @@ fn line_edge_hit<B: Brush>(
     };
     if !touches_edge {
         let text = cluster.visual_offset()? + if is_left { 0. } else { cluster.advance() };
-        let middle = (text + line_edge_x(&line, is_end)) * 0.5;
+        // A line beside a float starts at `inline_min_coord`, which neither x counts.
+        let middle = (text + line_edge_x(&line, is_end)) * 0.5 + line.metrics().inline_min_coord;
         if is_left && x > middle + 0.01 || !is_left && x < middle - 0.01 {
             return None;
         }
