@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use crate::inline_box::{InlineBox, LayoutInlineBox};
+use crate::inline_edges::EdgeElements;
 use crate::layout::spacing::{Justification, Spacing};
 use crate::layout::style_metrics::{BoxMetrics, StyleMetrics};
 use crate::layout::whitespace::whitespace_hangs;
@@ -13,6 +14,7 @@ use crate::{
 };
 use core::ops::Range;
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use parlance::BidiLevel;
 use parley_engine::shape::Whitespace;
@@ -232,6 +234,9 @@ pub(crate) struct LayoutData<B: Brush> {
     pub(crate) styles: Vec<Style<B>>,
     pub(crate) style_metrics: Vec<StyleMetrics>,
     pub(crate) inline_boxes: Vec<LayoutInlineBox>,
+    /// RINCH (rinch #3870): the elements whose edges are among the inline boxes, unless all of
+    /// them and the text are left to right.
+    pub(crate) inline_edges: Option<Box<EdgeElements>>,
 
     // Output of shaping (input to line breaking)
     pub(crate) shaped_text: ShapedText,
@@ -289,6 +294,7 @@ impl<B: Brush> Default for LayoutData<B> {
             styles: Vec::new(),
             style_metrics: Vec::new(),
             inline_boxes: Vec::new(),
+            inline_edges: None,
             shaped_text: ShapedText::new(),
             runs: Vec::new(),
             items: Vec::new(),
@@ -346,6 +352,7 @@ impl<B: Brush> LayoutData<B> {
         self.styles.clear();
         self.style_metrics.clear();
         self.inline_boxes.clear();
+        self.inline_edges = None;
         self.shaped_text.clear();
         self.runs.clear();
         self.items.clear();

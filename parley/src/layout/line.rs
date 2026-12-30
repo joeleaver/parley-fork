@@ -44,6 +44,17 @@ impl<'a, B: Brush> Line<'a, B> {
         self.data.base_level.is_rtl()
     }
 
+    /// RINCH (rinch #3870): the x, from the line's start as [`Cluster::visual_offset`]'s is, where
+    /// the line's content starts or ends (`end`) in its paragraph's direction, without whitespace
+    /// that hangs there or the edges of inline elements ([`InlineEdges`](crate::InlineEdges)): where
+    /// a cursor there is drawn beside text that runs against the paragraph. A layout whose text and
+    /// elements all run left to right keeps no edges, and counts theirs as content.
+    ///
+    /// [`Cluster::visual_offset`]: crate::layout::Cluster::visual_offset
+    pub fn content_edge(&self, end: bool) -> f32 {
+        crate::editing::line_edge_x(self, end)
+    }
+
     /// Returns the range of text for the line.
     pub fn text_range(&self) -> Range<usize> {
         self.data.text_range.clone()
@@ -57,6 +68,27 @@ impl<'a, B: Brush> Line<'a, B> {
     /// Returns `true` if the line is empty.
     pub fn is_empty(&self) -> bool {
         self.data.item_range.is_empty()
+    }
+
+    /// RINCH (rinch #3870): whether the line's item `index` is the edge of an inline element.
+    pub(crate) fn is_edge_item(&self, index: usize) -> bool {
+        let data = &self.layout.data;
+        let item = &data.line_items[self.data.item_range.start + index];
+        item.kind == LayoutItemKind::InlineBox
+            && data
+                .inline_edges
+                .as_deref()
+                .is_some_and(|edges| edges.is_edge(item.index))
+    }
+
+    /// RINCH (rinch #3870): the index of the line's last run, whatever inline boxes are after it: a
+    /// point past the line's text is at that run's end.
+    pub(crate) fn last_run_item(&self) -> usize {
+        let items = &self.layout.data.line_items[self.data.item_range.clone()];
+        items
+            .iter()
+            .rposition(|item| item.kind == LayoutItemKind::TextRun)
+            .unwrap_or(0)
     }
 
     /// Returns the line item at the specified index.
@@ -292,6 +324,7 @@ pub struct PositionedInlineBox {
     pub kind: InlineBoxKind,
     /// RINCH (rinch #2542): the box's resolved bidi level, the one its line was reordered by: a
     /// box at an odd level runs right to left, so what follows it is on its left.
+    /// An inline element's edge box: see [`InlineEdges`](crate::InlineEdges).
     pub bidi_level: parlance::BidiLevel,
 }
 

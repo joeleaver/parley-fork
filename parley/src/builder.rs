@@ -9,13 +9,15 @@ use super::style::{Brush, StyleProperty, TextStyle};
 
 use super::layout::Layout;
 
+use alloc::boxed::Box;
 use alloc::string::String;
 use core::ops::{Bound, Range, RangeBounds};
-use parlance::BaseDirection;
+use parlance::{BaseDirection, BidiLevel};
 use parley_engine::break_overrides::LineBreakOverrideFn;
 
 use crate::InlineBoxKind;
 use crate::inline_box::{InlineBox, LayoutInlineBox};
+use crate::inline_edges::{EdgeElements, InlineEdges};
 use crate::resolve::{ResolvedStyle, StyleRun};
 
 #[derive(Clone, Copy)]
@@ -25,6 +27,7 @@ pub(crate) struct BuilderOptions<'a> {
     base_direction: BaseDirection,
     line_break_override: Option<&'a LineBreakOverrideFn>,
     reopened_bidi_controls: &'a [Range<usize>],
+    inline_edges: &'a [InlineEdges],
 }
 
 impl BuilderOptions<'_> {
@@ -35,6 +38,7 @@ impl BuilderOptions<'_> {
             base_direction: BaseDirection::Auto,
             line_break_override: None,
             reopened_bidi_controls: &[],
+            inline_edges: &[],
         }
     }
 }
@@ -340,6 +344,14 @@ impl<'b, B: Brush> TreeBuilder<'b, B> {
         self.options.reopened_bidi_controls = ranges;
     }
 
+    /// RINCH (rinch #3870): the elements whose edges are among the inline boxes, in document order
+    /// (an element before those in it). Those boxes are not object replacement characters to the
+    /// bidi algorithm, as other inline boxes are: see [`InlineEdges`] for where they stand. An edge
+    /// that is not the number of a box pushed is ignored, and elements in another order are sorted.
+    pub fn set_inline_edges(&mut self, edges: &'b [InlineEdges]) {
+        self.options.inline_edges = edges;
+    }
+
     #[inline]
     pub fn build_into(self, layout: &mut Layout<B>) -> String {
         // Apply TreeStyleBuilder styles to LayoutContext.
@@ -388,13 +400,21 @@ fn build_into_layout<B: Brush>(
     // (as `TreeBuilder` already does).
     lcx.inline_boxes.sort_by_key(|b| b.inline_box.index);
 
+    // RINCH (rinch #3870).
+    let edges = (!options.inline_edges.is_empty())
+        .then(|| EdgeElements::new(options.inline_edges, lcx.inline_boxes.len()));
+
     crate::analysis::analyze_text(
         lcx,
         text,
         options.base_direction,
         options.line_break_override,
         options.reopened_bidi_controls,
+        edges.as_ref(),
     );
+    let edge_box_levels = edges
+        .as_ref()
+        .map(|edges| crate::inline_edges::box_levels(lcx, edges));
 
     layout.data.clear();
     layout.data.scale = options.scale;
@@ -405,6 +425,16 @@ fn build_into_layout<B: Brush>(
         .paragraphs
         .extend_from_slice(lcx.analysis.paragraphs());
     layout.data.text_len = text.len();
+    // Where all is left to right each edge stands where it was pushed.
+    let ltr = BidiLevel::new(0);
+    layout.data.inline_edges = edges
+        .filter(|edges| {
+            layout.data.base_level != ltr
+                || lcx.analysis.bidi_levels().iter().any(|l| *l != ltr)
+                || lcx.analysis.paragraphs().iter().any(|p| p.1 != ltr)
+                || edges.any_starts_right()
+        })
+        .map(Box::new);
 
     // Characters not covered by any style run (e.g. the space substituted for empty text during
     // analysis) use the root style.
@@ -432,6 +462,9 @@ fn build_into_layout<B: Brush>(
             &lcx.style_table,
             &lcx.inline_boxes,
             &lcx.analysis,
+            edge_box_levels
+                .as_deref()
+                .unwrap_or_else(|| lcx.analysis.inline_box_levels()),
             &lcx.char_style_indices,
             &mut lcx.scx,
             &mut lcx.used_sizes,

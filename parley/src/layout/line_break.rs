@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 use core_maths::CoreFloat;
 use parlance::BidiLevel;
 
+use crate::inline_edges::{EdgeElements, reorder_with_edges, split_break};
 use crate::layout::Style;
 use crate::layout::data::{AlignedSubtreeOffset, run_box_metrics};
 use crate::layout::spacing::{EffectiveSpacing, Justification, is_word_separator};
@@ -2387,8 +2388,15 @@ fn commit_line<B: Brush>(
                     shaped_cluster_range: 0..0,
                     text_range: 0..0,
                 });
-                // RINCH (rinch #2542): a box in a right-to-left paragraph is reordered too.
-                needs_reorder |= item.bidi_level != BidiLevel::new(0);
+                // RINCH (rinch #2542): a box in a right-to-left paragraph is reordered too, and
+                // (rinch #3870) an inline element's edge box, whose side is not its place in the
+                // text's order.
+                needs_reorder |= item.bidi_level != BidiLevel::new(0)
+                    || layout
+                        .data
+                        .inline_edges
+                        .as_ref()
+                        .is_some_and(|edges| edges.is_edge(item.index));
 
                 last_item_kind = item.kind;
             }
@@ -2458,7 +2466,17 @@ fn commit_line<B: Brush>(
     // RINCH (rinch #2594): UAX #9 L1, before the whitespace hangs: it hangs only at the paragraph's
     // level.
     let base_level = line_start.map_or(layout.data.base_level, |at| layout.data.base_level_at(at));
-    reset_trailing_whitespace_levels(layout, base_level, &mut lines.line_items, start_item_idx);
+    let trailing =
+        reset_trailing_whitespace_levels(layout, base_level, &mut lines.line_items, start_item_idx);
+    // RINCH (rinch #3870): the edges of inline elements stand around what the elements hold.
+    let edges = layout.data.inline_edges.as_deref().filter(|edges| {
+        lines.line_items[start_item_idx..]
+            .iter()
+            .any(|i| i.kind == LayoutItemKind::InlineBox && edges.is_edge(i.index))
+    });
+    if edges.is_some() {
+        split_break(&layout.data, &mut lines.line_items, start_item_idx);
+    }
     let end_item_idx = lines.line_items.len();
     let (hanging_advance, justification_end_cluster, hanging_opportunities, conditional) =
         hanging_whitespace(
@@ -2485,7 +2503,17 @@ fn commit_line<B: Brush>(
     // Reorder the items within the line (if required). Reordering is required if the line contains
     // a mix of bidi levels (a mix of LTR and RTL text)
     if needs_reorder && end_item_idx - start_item_idx > 1 {
-        reorder_line_items(&mut lines.line_items[start_item_idx..end_item_idx]);
+        let items = &mut lines.line_items[start_item_idx..end_item_idx];
+        match edges {
+            Some(edges) => reorder_with_edges(
+                &layout.data,
+                edges,
+                items,
+                trailing - start_item_idx,
+                base_level,
+            ),
+            None => reorder_by_level(items, |item| item.bidi_level.to_u8()),
+        }
     }
 
     lines.lines.push(LineData {
@@ -2578,6 +2606,13 @@ fn hanging_whitespace<B: Brush>(
             LayoutItemKind::InlineBox => {
                 let item = &layout.data.inline_boxes[line_item.index].inline_box;
 
+                // RINCH (rinch #3870): on a line whose edges stand around what their elements hold,
+                // white space at the line's end is outside an end edge pushed after it.
+                let is_inside = |edges: &EdgeElements| edges.is_inside_trailing(line_item.index);
+                if layout.data.inline_edges.as_deref().is_some_and(is_inside) {
+                    continue;
+                }
+
                 // Inline boxes don't hang.
                 if item.kind == InlineBoxKind::InFlow {
                     break;
@@ -2666,12 +2701,15 @@ fn hanging_whitespace<B: Brush>(
 /// text item it ends. A line of Hebrew in a left-to-right paragraph then ends in its own spaces at
 /// the right, where they hang (`hanging_whitespace` hangs only items at the paragraph's level),
 /// rather than at the Hebrew's visual left, inside the line; Chrome applies L1 too.
+///
+/// An inline element's edge boxes among the whitespace do not end it (rinch #3870). Returns where
+/// the items that are only trailing whitespace, and boxes among it, start.
 fn reset_trailing_whitespace_levels<B: Brush>(
     layout: &Layout<B>,
     base: BidiLevel,
     line_items: &mut Vec<LineItemData>,
     start: usize,
-) {
+) -> usize {
     let shaped_text = &layout.data.shaped_text;
     let trailing = |atom: &Atom<'_>| match atom.characters()[0].whitespace() {
         Whitespace::Space
@@ -2687,8 +2725,11 @@ fn reset_trailing_whitespace_levels<B: Brush>(
         idx -= 1;
         let item = &line_items[idx];
         if item.kind == LayoutItemKind::InlineBox {
-            if layout.data.inline_boxes[item.index].inline_box.kind == InlineBoxKind::InFlow {
-                return;
+            let edges = layout.data.inline_edges.as_deref();
+            if layout.data.inline_boxes[item.index].inline_box.kind == InlineBoxKind::InFlow
+                && !edges.is_some_and(|edges| edges.is_edge(item.index))
+            {
+                return idx + 1;
             }
             continue;
         }
@@ -2707,7 +2748,7 @@ fn reset_trailing_whitespace_levels<B: Brush>(
             from = atom.shaped_clusters_range().start;
         }
         if from == item.shaped_cluster_range.end {
-            return;
+            return idx + 1;
         }
         if item.bidi_level != base {
             if from == item.shaped_cluster_range.start {
@@ -2724,33 +2765,34 @@ fn reset_trailing_whitespace_levels<B: Brush>(
                 tail.text_range.start = split;
                 tail.bidi_level = base;
                 line_items.insert(idx + 1, tail);
-                return;
+                return idx + 1;
             }
         } else if from != item.shaped_cluster_range.start {
-            return;
+            return idx + 1;
         }
     }
+    start
 }
 
 /// Reorder items within line according to the bidi levels of the items
-fn reorder_line_items(runs: &mut [LineItemData]) {
+pub(crate) fn reorder_by_level<T>(runs: &mut [T], level_of: impl Fn(&T) -> u8) {
     let run_count = runs.len();
 
     // Find the max level and the min *odd* level
     let mut max_level = 0;
     let mut lowest_odd_level = 255;
     for run in runs.iter() {
-        let level = run.bidi_level;
-        let is_odd = level.to_u8() & 1 != 0;
+        let level = level_of(run);
+        let is_odd = level & 1 != 0;
 
         // Update max level
-        if level.to_u8() > max_level {
-            max_level = level.to_u8();
+        if level > max_level {
+            max_level = level;
         }
 
         // Update min odd level
-        if is_odd && level.to_u8() < lowest_odd_level {
-            lowest_odd_level = level.to_u8();
+        if is_odd && level < lowest_odd_level {
+            lowest_odd_level = level;
         }
     }
 
@@ -2759,9 +2801,9 @@ fn reorder_line_items(runs: &mut [LineItemData]) {
         // Iterate over text runs
         let mut i = 0;
         while i < run_count {
-            if runs[i].bidi_level.to_u8() >= level {
+            if level_of(&runs[i]) >= level {
                 let mut end = i + 1;
-                while end < run_count && runs[end].bidi_level.to_u8() >= level {
+                while end < run_count && level_of(&runs[end]) >= level {
                     end += 1;
                 }
 

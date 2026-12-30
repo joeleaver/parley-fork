@@ -1,6 +1,7 @@
 // Copyright 2021 the Parley Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
+use crate::editing::is_drawn_at_line_edge;
 use crate::layout::Style;
 use crate::layout::data::BreakReason;
 use crate::layout::layout::Layout;
@@ -92,40 +93,9 @@ impl<'a, B: Brush> Cluster<'a, B> {
         let mut line_index = 0;
         if let Some((index, line)) = layout.line_for_offset(y) {
             line_index = index;
-            let mut offset = line.metrics().offset + line.metrics().inline_min_coord;
-            let last_run_index = line.len().saturating_sub(1);
-            for item in line.items_nonpositioned() {
-                match item {
-                    LineItem::Run(run) => {
-                        let is_last_run = run.index as usize == last_run_index;
-                        let run_advance = run.advance();
-                        if x > offset + run_advance && (exact || !is_last_run) {
-                            offset += run_advance;
-                            continue;
-                        }
-                        for cluster in run.visual_clusters() {
-                            let is_last_cluster = is_last_run && cluster.is_line_right_end_of_run();
-                            let cluster_advance = cluster.advance();
-                            let edge = offset;
-                            offset += cluster_advance;
-                            if x > offset && (exact || !is_last_cluster) {
-                                continue;
-                            }
-                            if x < edge && exact {
-                                continue;
-                            }
-                            let side = if x <= edge + cluster_advance * 0.5 {
-                                ClusterSide::Left
-                            } else {
-                                ClusterSide::Right
-                            };
-                            return Some((cluster, side));
-                        }
-                    }
-                    LineItem::InlineBox(inline_box) => {
-                        offset += inline_box.width;
-                    }
-                }
+            let found = Self::on_line(&line, x, exact);
+            if found.is_some() {
+                return found;
             }
         }
         if y <= 0.0 && !exact {
@@ -135,6 +105,73 @@ impl<'a, B: Brush> Cluster<'a, B> {
         } else {
             None
         }
+    }
+
+    /// RINCH (rinch #3870): [`Self::from_point`] on one line, whose boxes can overlap others', so
+    /// no y names it.
+    pub fn from_line_x(line: &Line<'a, B>, x: f32) -> Option<(Self, ClusterSide)> {
+        Self::on_line(line, x, false)
+    }
+
+    /// The cluster of `line` at `x`, and the side of it `x` is on: with `exact` only one under it,
+    /// else the nearest at the ends of the line's text.
+    fn on_line(line: &Line<'a, B>, x: f32, exact: bool) -> Option<(Self, ClusterSide)> {
+        let mut offset = line.metrics().offset + line.metrics().inline_min_coord;
+        // RINCH (rinch #3870): the inline boxes after the text are no end of it.
+        let last_run_index = line.last_run_item();
+        // RINCH (rinch #3870): where two clusters meet, the left one is the answer, unless its
+        // position there is drawn elsewhere.
+        let mut meeting = None;
+        // A caret is drawn at the sum of the same advances, added in another order.
+        let rounding = if exact { 0. } else { 0.01 };
+        for item in line.items_nonpositioned() {
+            match item {
+                LineItem::Run(run) => {
+                    let is_last_run = run.index as usize == last_run_index;
+                    let run_advance = run.advance();
+                    if x > offset + run_advance + rounding && (exact || !is_last_run) {
+                        offset += run_advance;
+                        continue;
+                    }
+                    for cluster in run.visual_clusters() {
+                        let is_last_cluster = is_last_run && cluster.is_line_right_end_of_run();
+                        let cluster_advance = cluster.advance();
+                        let edge = offset;
+                        offset += cluster_advance;
+                        if x > offset + rounding && (exact || !is_last_cluster) {
+                            continue;
+                        }
+                        if let Some(left) = meeting.take()
+                            && edge > x + rounding
+                        {
+                            return Some((left, ClusterSide::Right));
+                        }
+                        if !exact
+                            && !is_last_cluster
+                            && cluster_advance > 0.
+                            && x > offset - rounding
+                            && is_drawn_at_line_edge(&cluster, true)
+                        {
+                            meeting = Some(cluster);
+                            continue;
+                        }
+                        if x < edge && exact {
+                            continue;
+                        }
+                        let side = if x <= edge + cluster_advance * 0.5 {
+                            ClusterSide::Left
+                        } else {
+                            ClusterSide::Right
+                        };
+                        return Some((cluster, side));
+                    }
+                }
+                LineItem::InlineBox(inline_box) => {
+                    offset += inline_box.width;
+                }
+            }
+        }
+        meeting.map(|left| (left, ClusterSide::Right))
     }
 
     /// Returns the line that contains the cluster.
@@ -306,6 +343,26 @@ impl<'a, B: Brush> Cluster<'a, B> {
     pub fn is_end_of_line(&self) -> bool {
         self.line().len().saturating_sub(1) == self.run.index as usize
             && self.is_line_right_end_of_run()
+    }
+
+    /// RINCH (rinch #3870): whether nothing but edges of inline elements and the hard break stands
+    /// between the cluster and the right (or left) end of its line; with `past_boxes`, nothing but
+    /// inline boxes and the hard break.
+    pub(crate) fn is_outermost(&self, right: bool, past_boxes: bool) -> bool {
+        let line = self.line();
+        let index = self.run.index as usize;
+        let is_break = |i| {
+            line.item(i)
+                .and_then(LineItem::run)
+                .is_some_and(|run| run.clusters().all(|c| c.is_hard_line_break()))
+        };
+        let (at_end, mut beyond) = if right {
+            (self.is_line_right_end_of_run(), index + 1..line.len())
+        } else {
+            (self.is_line_left_end_of_run(), 0..index)
+        };
+        let is_box = |i| past_boxes && matches!(line.item(i), Some(LineItem::InlineBox(_)));
+        at_end && beyond.all(|i| line.is_edge_item(i) || is_break(i) || is_box(i))
     }
 
     /// If the cluster as at the end of the line, returns the reason
