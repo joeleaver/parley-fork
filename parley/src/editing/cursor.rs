@@ -319,11 +319,20 @@ impl Cursor {
             (Some(up), Some(down)) if on_one_line(&up, &down) && level(&up) == level(&down) => {
                 (up, true)
             }
-            // Past text of a higher level: before the second, and against that text.
+            // Past text of a higher level, a hard break is what the caret is against.
+            (Some(up), Some(down))
+                if down.is_hard_line_break()
+                    && on_one_line(&up, &down)
+                    && level(&up) > level(&down) =>
+            {
+                (down, false)
+            }
+            // Past an element's edge after text of a higher level: against that text.
             (Some(up), Some(down))
                 if self.affinity == Affinity::Downstream
                     && on_one_line(&up, &down)
-                    && level(&up) > level(&down) =>
+                    && level(&up) > level(&down)
+                    && has_edge_at(layout, self.index) =>
             {
                 let is_rtl = down.is_rtl();
                 let beside = if is_rtl {
@@ -510,13 +519,24 @@ pub(crate) fn line_edge_x<B: Brush>(line: &Line<'_, B>, end: bool) -> f32 {
     edge
 }
 
+/// RINCH (rinch #3870): whether an inline element starts or ends at `byte`, with an edge box there.
+fn has_edge_at<B: Brush>(layout: &Layout<B>, byte: usize) -> bool {
+    layout.data.inline_edges.as_deref().is_some_and(|edges| {
+        layout
+            .inline_boxes()
+            .enumerate()
+            .any(|(i, b)| b.index == byte && edges.is_edge(i))
+    })
+}
+
 /// RINCH (rinch #2950): the line `cursor` stands at the logical start or end of, and which, when the
 /// text beside it there has a bidi level other than the line's paragraph's. Such a caret is drawn
 /// at the line's edge in the paragraph's direction, as Blink draws it: in a right-to-left paragraph
 /// a caret before the first letter of `abc` (or of `abc אב`) is at the line's right, its start, not
 /// at the `a`'s left, and one after the `c` at its left. Where the levels agree the two are the
 /// same place. A caret at a soft wrap goes by its affinity, as everywhere: upstream it ends the
-/// line above, downstream it starts the line below.
+/// line above, downstream it starts the line below. Before a hard break the caret is against the
+/// break, which has the paragraph's level: past every edge the text ends with.
 pub(crate) fn line_edge_caret<'a, B: Brush>(
     cursor: Cursor,
     layout: &'a Layout<B>,
@@ -535,6 +555,7 @@ pub(crate) fn line_edge_caret<'a, B: Brush>(
     }
     if let Some(u) = &up
         && !u.is_hard_line_break()
+        && !down.as_ref().is_some_and(Cluster::is_hard_line_break)
         && cursor.index == line_content_end(&u.line())
         && (cursor.affinity == Affinity::Upstream || breaks(&down))
         && other_level(u)
