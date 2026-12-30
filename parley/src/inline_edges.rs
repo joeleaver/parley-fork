@@ -28,9 +28,9 @@ use crate::{InlineBoxKind, LayoutContext};
 /// empty element with no edges (a [`Strut`](InlineBoxKind::Strut) box) inside another. Chrome 159
 /// draws them so.
 ///
-/// The forced break that ends a line is outside every edge of the line, at the line's end in its
-/// paragraph's direction, whichever elements hold it: what follows the break is on the next line,
-/// and so is its caret.
+/// The forced break that ends a line is content of the elements that hold it, which reach to the
+/// line's end in its paragraph's direction. The break itself is outside every edge of the line, at
+/// that end: what follows it is on the next line, and so is its caret.
 ///
 /// The bidi level of an edge ([`PositionedInlineBox::bidi_level`]) says which way the line runs
 /// where the element starts, for the edge pushed before what it holds, or where it ends, for the
@@ -174,7 +174,7 @@ pub(crate) fn box_levels<B: Brush>(lcx: &LayoutContext<B>, edges: &EdgeElements)
 enum Holds {
     /// Content: text, an in-flow box.
     Content,
-    /// The forced break that ends the line: content of the line, but of no element on it.
+    /// The forced break that ends the line: content, but outside every edge.
     Break,
     /// White space at the line's end.
     TrailingSpaces,
@@ -258,9 +258,9 @@ pub(crate) fn reorder_with_edges<B: Brush>(
         .map(|(i, item)| item_holds(data, item, i >= rest_trailing))
         .collect();
     let counts = |i: usize, e: &InlineEdges| match holds[i] {
-        Holds::Content | Holds::Strut => true,
+        Holds::Content | Holds::Break | Holds::Strut => true,
         Holds::TrailingSpaces => e.keeps_trailing_spaces,
-        Holds::Break | Holds::Nothing => false,
+        Holds::Nothing => false,
     };
     // The items an element holds.
     let held = |e: &InlineEdges| {
@@ -401,6 +401,15 @@ pub(crate) fn reorder_with_edges<B: Brush>(
         }
     }
     placed.sort_by_key(|p| (p.0, p.1, p.2));
+    // The elements that hold the break reach to the line's end, but are not around it.
+    let is_break = |i: &LineItemData| item_holds(data, i, true) == Holds::Break;
+    if rest.last().is_some_and(is_break)
+        && let Some(at) = placed.iter().position(|p| is_break(&p.3))
+    {
+        let item = placed.remove(at);
+        let end = if base.is_rtl() { 0 } else { placed.len() };
+        placed.insert(end, item);
+    }
     debug_assert_eq!(placed.len(), items.len(), "every item is placed once");
     for (slot, (.., item)) in items.iter_mut().zip(placed) {
         *slot = item;

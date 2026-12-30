@@ -515,7 +515,8 @@ pub(crate) fn line_edge_caret<'a, B: Brush>(
 ///   its bidi level is not the paragraph's, the line's logical start or end, which is drawn at that
 ///   edge, as in Blink: left of `abc` in a right-to-left paragraph is after the `c`, and on the
 ///   `c`'s right half is before the `a`. Where edges of inline elements ([`crate::InlineEdges`])
-///   stand between the text and the line's edge, only from half way across them.
+///   stand between the text and the line's edge, only from half way across them, unless the
+///   position beside the text is drawn at an edge of the line itself ([`is_drawn_at_line_edge`]).
 pub fn position_at_cluster<B: Brush>(
     cluster: &Cluster<'_, B>,
     side: ClusterSide,
@@ -535,6 +536,22 @@ pub fn position_at_cluster<B: Brush>(
     }
 }
 
+/// RINCH (rinch #2950, #3870): whether the position at the `right` (or left) side of `cluster` is
+/// its line's logical start or end and drawn at that edge of the line, away from the cluster, as
+/// the cluster's bidi level is not the paragraph's.
+pub(crate) fn is_drawn_at_line_edge<B: Brush>(cluster: &Cluster<'_, B>, right: bool) -> bool {
+    let line = cluster.line();
+    if cluster.run().bidi_level() == line.base_level() {
+        return false;
+    }
+    let range = cluster.text_range();
+    if right == cluster.is_rtl() {
+        range.start == line.text_range().start
+    } else {
+        range.end == line_content_end(&line)
+    }
+}
+
 fn line_edge_hit<B: Brush>(
     cluster: &Cluster<'_, B>,
     is_left: bool,
@@ -551,7 +568,7 @@ fn line_edge_hit<B: Brush>(
     } else {
         cluster.is_end_of_line()
     };
-    if !touches_edge {
+    if !touches_edge && !is_drawn_at_line_edge(cluster, !is_left) {
         let text = cluster.visual_offset()? + if is_left { 0. } else { cluster.advance() };
         // A line beside a float starts at `inline_min_coord`, which neither x counts.
         let middle = (text + line_edge_x(&line, is_end)) * 0.5 + line.metrics().inline_min_coord;
