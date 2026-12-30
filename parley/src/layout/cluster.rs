@@ -122,12 +122,14 @@ impl<'a, B: Brush> Cluster<'a, B> {
         // RINCH (rinch #3870): where two clusters meet, the left one is the answer, unless its
         // position there is drawn elsewhere.
         let mut meeting = None;
+        // A caret is drawn at the sum of the same advances, added in another order.
+        let rounding = if exact { 0. } else { 0.01 };
         for item in line.items_nonpositioned() {
             match item {
                 LineItem::Run(run) => {
                     let is_last_run = run.index as usize == last_run_index;
                     let run_advance = run.advance();
-                    if x > offset + run_advance && (exact || !is_last_run) {
+                    if x > offset + run_advance + rounding && (exact || !is_last_run) {
                         offset += run_advance;
                         continue;
                     }
@@ -136,18 +138,18 @@ impl<'a, B: Brush> Cluster<'a, B> {
                         let cluster_advance = cluster.advance();
                         let edge = offset;
                         offset += cluster_advance;
-                        if x > offset && (exact || !is_last_cluster) {
+                        if x > offset + rounding && (exact || !is_last_cluster) {
                             continue;
                         }
                         if let Some(left) = meeting.take()
-                            && edge > x + 0.01
+                            && edge > x + rounding
                         {
                             return Some((left, ClusterSide::Right));
                         }
                         if !exact
                             && !is_last_cluster
                             && cluster_advance > 0.
-                            && x > offset - 0.01
+                            && x > offset - rounding
                             && is_drawn_at_line_edge(&cluster, true)
                         {
                             meeting = Some(cluster);
