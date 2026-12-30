@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use crate::BoundingBox;
-use crate::layout::{Affinity, BreakReason, Cluster, ClusterSide, Layout, Line};
+use crate::InlineBoxKind;
+use crate::layout::{Affinity, BreakReason, Cluster, ClusterSide, Layout, Line, LineItem};
 use crate::style::Brush;
 
 /// Defines a position with a text layout.
@@ -309,35 +310,20 @@ impl Cursor {
                 }
             }
         }
-        let up = before.filter(|_| self.affinity == Affinity::Upstream);
-        // Whether the position at the cluster's right side is this one.
-        let is_right_of = |cluster: &Cluster<'a, B>| {
-            let range = cluster.text_range();
-            let at = match cluster.is_rtl() {
-                true => range.start,
-                false => range.end,
-            };
-            self.index == at
+        let on_one_line = |a: &Cluster<'_, B>, b: &Cluster<'_, B>| {
+            a.path().line_index() == b.path().line_index()
+                && a.run().bidi_level() == b.run().bidi_level()
         };
-        let (cluster, right) = match self.visual_clusters(layout) {
-            // Edges of inline elements can be between the two: the caret is left of them where the
-            // position is the left cluster's too, and else beside its own.
-            [Some(left), Some(right)] => {
-                if left.path().line_index() == right.path().line_index() && is_right_of(&left) {
-                    (left, true)
-                } else {
-                    let (own, trailing) = match (up, down) {
-                        (Some(up), _) => (up, true),
-                        (None, Some(down)) => (down, false),
-                        (None, None) => (left, true),
-                    };
-                    (own, trailing != own.is_rtl())
-                }
-            }
-            [Some(left), None] => (left, true),
-            [None, Some(right)] => (right, false),
-            [None, None] => return None,
+        // Between two clusters that run on in one direction both affinities are one place, after
+        // the first: edges of inline elements can be between the two.
+        let (cluster, trailing) = match (before, down) {
+            (Some(up), Some(down)) if on_one_line(&up, &down) => (up, true),
+            (Some(up), _) if self.affinity == Affinity::Upstream => (up, true),
+            (_, Some(down)) => (down, false),
+            (Some(up), None) => (up, true),
+            (None, None) => return None,
         };
+        let right = trailing != cluster.is_rtl();
         Some(CaretAnchor::Cluster(cluster, right))
     }
 
@@ -468,19 +454,42 @@ pub(crate) fn line_content_end<B: Brush>(line: &Line<'_, B>) -> usize {
 }
 
 /// RINCH (rinch #2950): `line`'s visual start or end edge (`end`) in its paragraph's direction:
-/// where the line's content begins or ends, excluding whitespace that hangs.
+/// where the line's content begins or ends, excluding whitespace that hangs and, unless they are
+/// all the line holds, the edges of inline elements there ([`crate::InlineEdges`], rinch #3870):
+/// Blink draws the caret at a line's end against the outermost letter, inside its element's
+/// padding.
 pub(crate) fn line_edge_x<B: Brush>(line: &Line<'_, B>, end: bool) -> f32 {
     let m = line.metrics();
     // The line's advance is that before it is justified.
     let justified = line.data.justification.amount_per_opportunity
         * line.data.num_justification_opportunities as f32;
     let advance = m.advance + justified;
-    match (line.is_rtl(), end) {
+    let at_right = end != line.is_rtl();
+    let mut hanging = if end { m.hanging_advance } else { 0. };
+    let edge = match (at_right, end) {
         (false, false) => m.offset,
-        (false, true) => m.offset + advance - m.hanging_advance,
+        (true, true) => m.offset + advance - hanging,
         (true, false) => m.offset + advance,
-        (true, true) => m.offset + m.hanging_advance,
+        (false, true) => m.offset + hanging,
+    };
+    let mut edges = 0.;
+    let count = line.len();
+    for i in 0..count {
+        let index = if at_right { count - 1 - i } else { i };
+        match line.item(index) {
+            Some(LineItem::InlineBox(b)) if line.is_edge_item(index) => edges += b.width,
+            // Out-of-flow boxes and struts take no room.
+            Some(LineItem::InlineBox(b)) if b.kind != InlineBoxKind::InFlow => {}
+            Some(LineItem::Run(run)) if run.clusters().all(|c| c.is_hard_line_break()) => {}
+            Some(LineItem::Run(run))
+                if hanging > 0. && run.clusters().all(|c| c.is_space_or_nbsp()) =>
+            {
+                hanging -= run.advance();
+            }
+            _ => return if at_right { edge - edges } else { edge + edges },
+        }
     }
+    edge
 }
 
 /// RINCH (rinch #2950): the line `cursor` stands at the logical start or end of, and which, when the
@@ -525,9 +534,8 @@ pub(crate) fn line_edge_caret<'a, B: Brush>(
 /// - on the outer half of the cluster at either visual end of the line's text (or past it), where
 ///   its bidi level is not the paragraph's, the line's logical start or end, which is drawn at that
 ///   edge, as in Blink: left of `abc` in a right-to-left paragraph is after the `c`, and on the
-///   `c`'s right half is before the `a`. Where edges of inline elements ([`crate::InlineEdges`])
-///   stand between the text and the line's edge, only from half way across them, unless the
-///   position beside the text is drawn at an edge of the line itself ([`is_drawn_at_line_edge`]).
+///   `c`'s right half is before the `a`. Edges of inline elements ([`crate::InlineEdges`]) between
+///   the text and the line's edge change nothing.
 pub fn position_at_cluster<B: Brush>(
     cluster: &Cluster<'_, B>,
     side: ClusterSide,
@@ -580,17 +588,6 @@ fn line_edge_hit<B: Brush>(
     let is_past = |at: f32| is_left && x <= at + 0.01 || !is_left && x >= at - 0.01;
     if !cluster.is_outermost(!is_left, is_past(edge)) {
         return None;
-    }
-    let touches_edge = if is_left {
-        cluster.is_start_of_line()
-    } else {
-        cluster.is_end_of_line()
-    };
-    if !touches_edge && !is_drawn_at_line_edge(cluster, !is_left) {
-        let text = cluster.visual_offset()? + if is_left { 0. } else { cluster.advance() };
-        if !is_past((text + float + edge) * 0.5) {
-            return None;
-        }
     }
     Some(if is_end {
         (line_content_end(&line), Affinity::Upstream)

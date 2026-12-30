@@ -44,6 +44,16 @@ impl<'a, B: Brush> Line<'a, B> {
         self.data.base_level.is_rtl()
     }
 
+    /// RINCH (rinch #3870): the x, from the line's start as [`Cluster::visual_offset`]'s is, where
+    /// the line's content starts or ends (`end`) in its paragraph's direction, without whitespace
+    /// that hangs there or the edges of inline elements ([`InlineEdges`](crate::InlineEdges)): where
+    /// a cursor there is drawn beside text that runs against the paragraph.
+    ///
+    /// [`Cluster::visual_offset`]: crate::layout::Cluster::visual_offset
+    pub fn content_edge(&self, end: bool) -> f32 {
+        crate::editing::line_edge_x(self, end)
+    }
+
     /// Returns the range of text for the line.
     pub fn text_range(&self) -> Range<usize> {
         self.data.text_range.clone()
@@ -59,7 +69,6 @@ impl<'a, B: Brush> Line<'a, B> {
         self.data.item_range.is_empty()
     }
 
-    /// Returns the line item at the specified index.
     /// RINCH (rinch #3870): whether the line's item `index` is the edge of an inline element.
     pub(crate) fn is_edge_item(&self, index: usize) -> bool {
         let data = &self.layout.data;
@@ -81,6 +90,7 @@ impl<'a, B: Brush> Line<'a, B> {
             .unwrap_or(0)
     }
 
+    /// Returns the line item at the specified index.
     pub(crate) fn item(&self, index: usize) -> Option<LineItem<'a, B>> {
         let original_index = index;
         let index = self.data.item_range.start + index;
