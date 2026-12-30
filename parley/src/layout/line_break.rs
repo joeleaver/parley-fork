@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use core_maths::CoreFloat;
 use parlance::BidiLevel;
 
-use crate::inline_edges::reorder_with_edges;
+use crate::inline_edges::{reorder_with_edges, split_break};
 use crate::layout::Style;
 use crate::layout::data::{AlignedSubtreeOffset, run_box_metrics};
 use crate::layout::spacing::{EffectiveSpacing, Justification, is_word_separator};
@@ -2468,6 +2468,15 @@ fn commit_line<B: Brush>(
     let base_level = line_start.map_or(layout.data.base_level, |at| layout.data.base_level_at(at));
     let trailing =
         reset_trailing_whitespace_levels(layout, base_level, &mut lines.line_items, start_item_idx);
+    // RINCH (rinch #3870): the edges of inline elements stand around what the elements hold.
+    let edges = layout.data.inline_edges.as_deref().filter(|edges| {
+        lines.line_items[start_item_idx..]
+            .iter()
+            .any(|i| i.kind == LayoutItemKind::InlineBox && edges.is_edge(i.index))
+    });
+    if edges.is_some() {
+        split_break(&layout.data, &mut lines.line_items, start_item_idx);
+    }
     let end_item_idx = lines.line_items.len();
     let (hanging_advance, justification_end_cluster, hanging_opportunities, conditional) =
         hanging_whitespace(
@@ -2495,22 +2504,15 @@ fn commit_line<B: Brush>(
     // a mix of bidi levels (a mix of LTR and RTL text)
     if needs_reorder && end_item_idx - start_item_idx > 1 {
         let items = &mut lines.line_items[start_item_idx..end_item_idx];
-        // RINCH (rinch #3870): the edges of inline elements stand around what the elements hold.
-        match layout.data.inline_edges.as_deref() {
-            Some(edges)
-                if items
-                    .iter()
-                    .any(|i| i.kind == LayoutItemKind::InlineBox && edges.is_edge(i.index)) =>
-            {
-                reorder_with_edges(
-                    &layout.data,
-                    edges,
-                    items,
-                    trailing - start_item_idx,
-                    base_level,
-                );
-            }
-            _ => reorder_by_level(items, |item| item.bidi_level.to_u8()),
+        match edges {
+            Some(edges) => reorder_with_edges(
+                &layout.data,
+                edges,
+                items,
+                trailing - start_item_idx,
+                base_level,
+            ),
+            None => reorder_by_level(items, |item| item.bidi_level.to_u8()),
         }
     }
 

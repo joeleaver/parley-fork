@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 
 use super::utils::ColorBrush;
 use super::utils::fonts::{FONT_FAMILY_LIST, create_font_context};
+use crate::layout::LineItem;
 use crate::{
     BaseDirection, FontFamily, InlineBox, InlineBoxKind, InlineEdges, Layout, LayoutContext,
     LineHeight, PositionedLayoutItem, TextStyle, VerticalAlign, WhiteSpaceCollapse,
@@ -146,6 +147,7 @@ fn build(
             edges.push(InlineEdges {
                 text: len..len,
                 boxes: names.len()..names.len(),
+                is_rtl: !left,
                 left: None,
                 right: None,
                 keeps_trailing_spaces,
@@ -275,12 +277,84 @@ fn trailing_white_space_is_the_elements_only_where_it_is_kept() {
     assert_eq!(lines(Ltr, false, "αβγ [Aδε\nA]x"), "[Aεδ_γβα|A]x");
 }
 
+/// A forced break is outside the edges of the elements that hold it, last on its line in the
+/// paragraph's direction: the last thing on a left-to-right line, as the caret after it asks.
+#[test]
+fn a_forced_break_is_outside_every_edge() {
+    let order = |base, markup| -> Vec<String> {
+        let (layout, names, text) = build(base, true, markup);
+        let line = layout.lines().next().unwrap();
+        let mut out: Vec<String> = Vec::new();
+        for item in line.items_nonpositioned() {
+            match item {
+                LineItem::InlineBox(b) => out.push(names[b.id as usize].clone()),
+                LineItem::Run(run) => out.push(text[run.text_range()].into()),
+            }
+        }
+        out
+    };
+    // The edge that ends the element is pushed before the break the element holds.
+    assert_eq!(order(Ltr, "a[AbA]\nc α"), ["a", "[A", "b", "A]", "\n"]);
+    // One that starts it, right to left: the break is after it, in one run with the text.
+    assert_eq!(order(Ltr, "aA]b\nc[A"), ["a", "b", "A]", "\n"]);
+    assert_eq!(order(Ltr, "aA]b  \nc[A"), ["a", "b  ", "A]", "\n"]);
+    assert_eq!(order(Rtl, "α[Aβ\nA]γ")[..2], ["\n", "[A"]);
+    assert_eq!(order(Rtl, "αA]β\nγ[A"), ["\n", "ב", "A]", "א"]);
+}
+
+/// An edge that is no box of the layout is no edge, and elements out of order are put in order.
+#[test]
+fn edges_that_do_not_fit_the_layout_do_not_panic() {
+    let mut fcx = create_font_context();
+    let mut lcx: LayoutContext<ColorBrush> = LayoutContext::new();
+    let root = TextStyle::default();
+    let element = |text, boxes, left, right| InlineEdges {
+        text,
+        boxes,
+        is_rtl: false,
+        left,
+        right,
+        keeps_trailing_spaces: false,
+    };
+    let mut order = |edges: &[InlineEdges]| -> Vec<u64> {
+        let mut builder = lcx.tree_builder(&mut fcx, 1., false, &root);
+        builder.set_base_direction(Rtl);
+        for (id, c) in "abcd".chars().enumerate() {
+            builder.push_inline_box(inline_box(id, InlineBoxKind::InFlow, 7.));
+            builder.push_text(c.encode_utf8(&mut [0; 4]));
+        }
+        builder.set_inline_edges(edges);
+        let (mut layout, _) = builder.build();
+        layout.break_all_lines(None);
+        let line = layout.lines().next().unwrap();
+        line.items()
+            .filter_map(|item| match item {
+                PositionedLayoutItem::InlineBox(b) => Some(b.id),
+                PositionedLayoutItem::GlyphRun(_) => None,
+            })
+            .collect()
+    };
+    let outer = element(0..3, 0..4, Some(0), Some(3));
+    let inner = element(1..2, 1..3, Some(1), Some(2));
+    assert_eq!(order(&[outer.clone(), inner.clone()]), [0, 1, 2, 3]);
+    assert_eq!(order(&[inner, outer]), [0, 1, 2, 3]);
+    // Past the boxes, and past the text.
+    order(&[element(0..9, 0..9, Some(4), Some(usize::MAX))]);
+    order(&[element(9..99, 7..8, Some(7), None)]);
+    order(&[]);
+}
+
 #[test]
 fn left_to_right_text_does_not_keep_its_edges() {
     let (layout, ..) = build(Ltr, true, "ab[AcA]");
     assert!(layout.data.inline_edges.is_none());
     let (layout, ..) = build(Ltr, true, "ab[AαA]");
     assert!(layout.data.inline_edges.is_some());
+    // One edge, before the forced break the element holds, or of an empty element.
+    let (layout, ..) = build(Ltr, true, "ab(AcA]\nd");
+    assert!(layout.data.inline_edges.is_none());
+    let (layout, ..) = build(Ltr, true, "ab[AA)cd");
+    assert!(layout.data.inline_edges.is_none());
     // A right-to-left element's start is its right edge.
     let (layout, ..) = build(Ltr, true, "abA]c[A");
     assert!(layout.data.inline_edges.is_some());

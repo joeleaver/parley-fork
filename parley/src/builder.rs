@@ -346,7 +346,8 @@ impl<'b, B: Brush> TreeBuilder<'b, B> {
 
     /// RINCH (rinch #3870): the elements whose edges are among the inline boxes, in document order
     /// (an element before those in it). Those boxes are not object replacement characters to the
-    /// bidi algorithm, as other inline boxes are: see [`InlineEdges`] for where they stand.
+    /// bidi algorithm, as other inline boxes are: see [`InlineEdges`] for where they stand. An edge
+    /// that is not the number of a box pushed is ignored, and elements in another order are sorted.
     pub fn set_inline_edges(&mut self, edges: &'b [InlineEdges]) {
         self.options.inline_edges = edges;
     }
@@ -431,7 +432,7 @@ fn build_into_layout<B: Brush>(
             layout.data.base_level != ltr
                 || lcx.analysis.bidi_levels().iter().any(|l| *l != ltr)
                 || lcx.analysis.paragraphs().iter().any(|p| p.1 != ltr)
-                || edges.any_starts_right(&lcx.inline_boxes)
+                || edges.any_starts_right()
         })
         .map(Box::new);
 

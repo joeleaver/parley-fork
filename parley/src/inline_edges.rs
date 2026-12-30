@@ -5,6 +5,7 @@
 //! margin, border and padding) are on a line of mixed directions.
 
 use alloc::vec::Vec;
+use core::cmp::Reverse;
 use core::ops::Range;
 
 use parlance::BidiLevel;
@@ -27,6 +28,10 @@ use crate::{InlineBoxKind, LayoutContext};
 /// empty element with no edges (a [`Strut`](InlineBoxKind::Strut) box) inside another. Chrome 159
 /// draws them so.
 ///
+/// The forced break that ends a line is outside every edge of the line, at the line's end in its
+/// paragraph's direction, whichever elements hold it: what follows the break is on the next line,
+/// and so is its caret.
+///
 /// The bidi level of an edge ([`PositionedInlineBox::bidi_level`]) says which way the line runs
 /// where the element starts, for the edge pushed before what it holds, or where it ends, for the
 /// one after: the lower of the levels on the two sides of that place. An `is_rtl` one starts at the
@@ -41,6 +46,9 @@ pub struct InlineEdges {
     /// The inline boxes the element holds, its own edges and those of the elements in it
     /// included, by the order they were pushed in.
     pub boxes: Range<usize>,
+    /// Whether the element's own direction is right to left: its right edge is where it starts, and
+    /// is pushed before what it holds, and its left edge is where it ends.
+    pub is_rtl: bool,
     /// The box that is its left edge, by the order it was pushed in, if it has one.
     pub left: Option<usize>,
     /// The box that is its right edge, by the order it was pushed in, if it has one.
@@ -55,10 +63,9 @@ impl InlineEdges {
         other.boxes.start >= self.boxes.start && other.boxes.start < self.boxes.end
     }
 
-    /// Whether its edge `index` was pushed before what it holds rather than after.
-    fn starts_with(&self, index: usize, boxes: &[LayoutInlineBox]) -> bool {
-        index == self.boxes.start
-            && (self.boxes.len() > 1 || boxes[index].inline_box.index < self.text.end)
+    /// Whether its edge `index` is where it starts rather than where it ends.
+    fn starts_with(&self, index: usize) -> bool {
+        (self.left == Some(index)) != self.is_rtl
     }
 }
 
@@ -74,13 +81,20 @@ pub(crate) struct EdgeElements {
 const NO_ELEMENT: u32 = u32::MAX;
 
 impl EdgeElements {
-    /// `boxes`: how many inline boxes the layout has.
+    /// `boxes`: how many inline boxes the layout has. An edge that is none of them is no edge, and
+    /// elements out of document order are put in it.
     #[expect(clippy::cast_possible_truncation, reason = "deferred")]
     pub(crate) fn new(elements: &[InlineEdges], boxes: usize) -> Self {
-        debug_assert!(
-            elements.is_sorted_by_key(|e| e.boxes.start),
-            "inline edges must be in document order"
-        );
+        let mut elements = elements.to_vec();
+        // An element before those in it, where both start at one box.
+        let order = |e: &InlineEdges| (e.boxes.start, Reverse(e.boxes.end));
+        if !elements.is_sorted_by_key(|e| e.boxes.start) {
+            elements.sort_by_key(order);
+        }
+        for element in &mut elements {
+            element.left = element.left.filter(|&edge| edge < boxes);
+            element.right = element.right.filter(|&edge| edge < boxes);
+        }
         let mut element_of = alloc::vec![NO_ELEMENT; boxes];
         for (i, element) in elements.iter().enumerate() {
             for edge in [element.left, element.right].into_iter().flatten() {
@@ -88,7 +102,7 @@ impl EdgeElements {
             }
         }
         Self {
-            elements: elements.to_vec(),
+            elements,
             element_of,
         }
     }
@@ -103,13 +117,11 @@ impl EdgeElements {
         self.element_of[index] != NO_ELEMENT
     }
 
-    /// Whether an element's right edge was pushed before what it holds, or its left edge after: a
-    /// right-to-left element, whatever the direction of its text.
-    pub(crate) fn any_starts_right(&self, boxes: &[LayoutInlineBox]) -> bool {
-        self.elements.iter().any(|e| {
-            e.left.is_some_and(|left| !e.starts_with(left, boxes))
-                || e.right.is_some_and(|right| e.starts_with(right, boxes))
-        })
+    /// Whether an element with an edge starts at its right, whatever the direction of its text.
+    pub(crate) fn any_starts_right(&self) -> bool {
+        self.elements
+            .iter()
+            .any(|e| e.is_rtl && (e.left.is_some() || e.right.is_some()))
     }
 
     fn element(&self, item: &LineItemData) -> Option<u32> {
@@ -160,8 +172,10 @@ pub(crate) fn box_levels<B: Brush>(lcx: &LayoutContext<B>, edges: &EdgeElements)
 /// What a line's item is to the elements around it.
 #[derive(Clone, Copy, PartialEq)]
 enum Holds {
-    /// Content: text, a forced break, an in-flow box.
+    /// Content: text, an in-flow box.
     Content,
+    /// The forced break that ends the line: content of the line, but of no element on it.
+    Break,
     /// White space at the line's end.
     TrailingSpaces,
     /// An empty element with no edges (a `Strut` box): held by the elements around it, and like
@@ -194,7 +208,8 @@ struct OnLine {
 
 /// Puts one line's items, in logical order and with the levels of rule L1 of UAX #9, in visual
 /// order, the edges among them by [`InlineEdges`]. `trailing` is where the line's trailing white
-/// space starts in `items`, and `base` its paragraph's level.
+/// space starts in `items`, and `base` its paragraph's level. A forced break is an item of its own
+/// ([`split_break`]).
 pub(crate) fn reorder_with_edges<B: Brush>(
     data: &LayoutData<B>,
     edges: &EdgeElements,
@@ -245,7 +260,7 @@ pub(crate) fn reorder_with_edges<B: Brush>(
     let counts = |i: usize, e: &InlineEdges| match holds[i] {
         Holds::Content | Holds::Strut => true,
         Holds::TrailingSpaces => e.keeps_trailing_spaces,
-        Holds::Nothing => false,
+        Holds::Break | Holds::Nothing => false,
     };
     // The items an element holds.
     let held = |e: &InlineEdges| {
@@ -299,7 +314,7 @@ pub(crate) fn reorder_with_edges<B: Brush>(
     for unit in units.iter_mut().rev() {
         match unit.kind {
             UnitKind::Item(i) => match holds[i] {
-                Holds::Content | Holds::TrailingSpaces => next = unit.level,
+                Holds::Content | Holds::Break | Holds::TrailingSpaces => next = unit.level,
                 Holds::Strut => unit.level = next,
                 Holds::Nothing => {}
             },
@@ -372,7 +387,7 @@ pub(crate) fn reorder_with_edges<B: Brush>(
         let starts = outside(units[..first].iter().rev().find(content)).min(units[first].level);
         let ends = outside(units[last + 1..].iter().find(content)).min(units[last].level);
         let with_level = |edge: &LineItemData| LineItemData {
-            bidi_level: match e.starts_with(edge.index, &data.inline_boxes) {
+            bidi_level: match e.starts_with(edge.index) {
                 true => starts,
                 false => ends,
             },
@@ -441,11 +456,50 @@ fn item_holds<B: Brush>(data: &LayoutData<B>, item: &LineItemData, trailing: boo
                 .iter()
                 .any(|c| c.whitespace() == Whitespace::Newline)
             {
-                Holds::Content
+                Holds::Break
             } else {
                 Holds::TrailingSpaces
             }
         }
         LayoutItemKind::TextRun => Holds::Content,
     }
+}
+
+/// Makes the forced break that ends a line (`items`, in logical order) an item of its own, where
+/// white space before it is in its item: the edges of the elements of the line go between them.
+#[expect(clippy::cast_possible_truncation, reason = "deferred")]
+pub(crate) fn split_break<B: Brush>(
+    data: &LayoutData<B>,
+    items: &mut Vec<LineItemData>,
+    start: usize,
+) {
+    let Some(at) = items[start..]
+        .iter()
+        .rposition(|item| item.kind == LayoutItemKind::TextRun)
+    else {
+        return;
+    };
+    let at = start + at;
+    let range = items[at].shaped_cluster_range.clone();
+    let clusters = &data.shaped_text.shaped_clusters()[range.start as usize..range.end as usize];
+    let before = clusters
+        .iter()
+        .rposition(|c| c.whitespace() != Whitespace::Newline)
+        .map_or(0, |last| last + 1);
+    if before == 0 || before == clusters.len() {
+        return;
+    }
+    let first = range.start + before as u32;
+    let split = data
+        .shaped_text
+        .run_slice(items[at].index as u32)
+        .narrow(range)
+        .text_byte_at(clusters[before].chars_start());
+    let mut tail = items[at].clone();
+    let head = &mut items[at];
+    head.shaped_cluster_range.end = first;
+    head.text_range.end = split;
+    tail.shaped_cluster_range.start = first;
+    tail.text_range.start = split;
+    items.insert(at + 1, tail);
 }
