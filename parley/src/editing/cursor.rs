@@ -601,24 +601,36 @@ pub(crate) fn line_edge_caret<'a, B: Brush>(
 ///   edge, as in Blink: left of `abc` in a right-to-left paragraph is after the `c`, and on the
 ///   `c`'s right half is before the `a`. Edges of inline elements ([`crate::InlineEdges`]) between
 ///   the text and the line's edge change nothing;
-/// - at or past the cluster's side, among edges of inline elements, the position beside the text
-///   beyond them where that has a lower level: the caret there is drawn against the cluster.
+/// - at or past the cluster's side, where that position is drawn elsewhere, the one beside the next
+///   cluster, if it is drawn here: past edges of inline elements a caret can be against either.
 pub fn position_at_cluster<B: Brush>(
     cluster: &Cluster<'_, B>,
     side: ClusterSide,
     x: f32,
 ) -> (usize, Affinity) {
-    let range = cluster.text_range();
     let is_left = side == ClusterSide::Left;
+    let own = own_position(cluster, is_left, x);
+    let Some((neighbour, at)) = beyond(cluster, is_left, x) else {
+        return own;
+    };
+    let layout = cluster.line().layout;
+    let is_drawn_here = |(index, affinity): (usize, Affinity)| {
+        let drawn = Cursor { index, affinity }.geometry(layout, 0.);
+        (drawn.x0 as f32 - at).abs() < 0.1
+    };
+    let other = own_position(&neighbour, !is_left, x);
+    if !is_drawn_here(own) && is_drawn_here(other) {
+        other
+    } else {
+        own
+    }
+}
+
+/// The position at the left or right side of `cluster`, or at its line's edge.
+fn own_position<B: Brush>(cluster: &Cluster<'_, B>, is_left: bool, x: f32) -> (usize, Affinity) {
+    let range = cluster.text_range();
     if let Some(at) = line_edge_hit(cluster, is_left, x) {
         at
-    } else if let Some(neighbour) = beyond(cluster, is_left, x) {
-        let facing = if is_left {
-            ClusterSide::Right
-        } else {
-            ClusterSide::Left
-        };
-        position_at_cluster(&neighbour, facing, x)
     } else if cluster.is_hard_line_break()
         || is_left != cluster.is_rtl()
         || !cluster.is_rtl() && cluster.is_line_break() == Some(BreakReason::Explicit)
@@ -645,21 +657,23 @@ pub(crate) fn is_drawn_at_line_edge<B: Brush>(cluster: &Cluster<'_, B>, right: b
     }
 }
 
-/// RINCH (rinch #3870): the cluster beyond the side of `cluster` that `x` is at or past, where it is
-/// of a lower bidi level.
-fn beyond<'a, B: Brush>(cluster: &Cluster<'a, B>, is_left: bool, x: f32) -> Option<Cluster<'a, B>> {
+/// RINCH (rinch #3870): the cluster beyond the side of `cluster` that `x` is at or past, on the same
+/// line, and where that side is.
+fn beyond<'a, B: Brush>(
+    cluster: &Cluster<'a, B>,
+    is_left: bool,
+    x: f32,
+) -> Option<(Cluster<'a, B>, f32)> {
     let left = cluster.visual_offset()? + cluster.line().metrics().inline_min_coord;
-    let (is_past, neighbour) = if is_left {
-        (x <= left + 0.01, cluster.previous_visual())
+    let (at, is_past, neighbour) = if is_left {
+        (left, x <= left + 0.01, cluster.previous_visual())
     } else {
         let right = left + cluster.advance();
-        (x >= right - 0.01, cluster.next_visual())
+        (right, x >= right - 0.01, cluster.next_visual())
     };
-    neighbour.filter(|n| {
-        is_past
-            && n.path().line_index() == cluster.path().line_index()
-            && n.run().bidi_level() < cluster.run().bidi_level()
-    })
+    neighbour
+        .filter(|n| is_past && n.path().line_index() == cluster.path().line_index())
+        .map(|n| (n, at))
 }
 
 fn line_edge_hit<B: Brush>(
