@@ -4,15 +4,17 @@
 //! rinch-patch (rinch #3870): where an inline element's edge boxes are on a line of mixed
 //! directions (`TreeBuilder::set_inline_edges`), against Chrome 159's lines of the same markup.
 
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::utils::ColorBrush;
 use super::utils::fonts::{FONT_FAMILY_LIST, create_font_context};
+use crate::editing::Cursor;
 use crate::layout::LineItem;
 use crate::{
-    BaseDirection, FontFamily, InlineBox, InlineBoxKind, InlineEdges, Layout, LayoutContext,
-    LineHeight, PositionedLayoutItem, TextStyle, VerticalAlign, WhiteSpaceCollapse,
+    Affinity, BaseDirection, FontFamily, InlineBox, InlineBoxKind, InlineEdges, Layout,
+    LayoutContext, LineHeight, PositionedLayoutItem, TextStyle, VerticalAlign, WhiteSpaceCollapse,
 };
 
 use BaseDirection::{Ltr, Rtl};
@@ -396,4 +398,45 @@ fn an_empty_element_with_no_edges_is_held_at_the_level_of_what_follows_it() {
         (Ltr, "αβγ[A^abA]δεζ", "γβα[AabA]ζεδ"),
         (Ltr, "ab[Aαβγ^A]", "ab[AγβαA]"),
     ]);
+}
+
+/// A caret is on the line of the text it belongs to, and a point at it selects a position drawn
+/// there: beside edges at a line's end, after a forced break, where a line starts with text that
+/// runs against the paragraph.
+#[test]
+fn a_caret_beside_edges_maps_back_to_itself() {
+    for base in [Ltr, Rtl] {
+        for markup in [
+            "a[Am αA]β",
+            "a[Aα mA]d",
+            "one [Atwo\nA]three",
+            "αβ [Aγδ\nA]εζ",
+            "α[Ab\nA]cα",
+            "a[A[Bα\nB]A]\n[Cb αC]\nαβ",
+            "\n[AαA]\n",
+        ] {
+            let (layout, _, text) = build(base, false, markup);
+            for at in text.char_indices().map(|(i, _)| i).chain([text.len()]) {
+                for affinity in [Affinity::Downstream, Affinity::Upstream] {
+                    let caret = |at, affinity| {
+                        Cursor::from_byte_index(&layout, at, affinity).geometry(&layout, 0.)
+                    };
+                    let drawn = caret(at, affinity);
+                    let line = text[..at].matches('\n').count();
+                    let what = format!("{base:?} {markup:?} {at} {affinity:?} {drawn:?}");
+                    assert_eq!((drawn.y0 / 30.).round() as usize, line, "{what}");
+                    // Where two characters meet, on one side of the caret or the other.
+                    let back = [-0.5, 0.5].into_iter().any(|by| {
+                        let x = drawn.x0 as f32 + by;
+                        let hit = Cursor::from_point(&layout, x, drawn.y0 as f32 + 15.);
+                        [Affinity::Downstream, Affinity::Upstream]
+                            .into_iter()
+                            .map(|a| caret(hit.index(), a))
+                            .any(|b| (b.x0 - drawn.x0).abs() < 0.1 && b.y0 == drawn.y0)
+                    });
+                    assert!(back, "{what}");
+                }
+            }
+        }
+    }
 }

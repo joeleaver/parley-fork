@@ -37,25 +37,7 @@ impl Cursor {
     /// Creates a new cursor from the given coordinates.
     pub fn from_point<B: Brush>(layout: &Layout<B>, x: f32, y: f32) -> Self {
         let (index, affinity) = if let Some((cluster, side)) = Cluster::from_point(layout, x, y) {
-            let is_leading = side == ClusterSide::Left;
-            if let Some(at) = line_edge_hit(&cluster, side) {
-                at
-            } else if cluster.is_rtl() {
-                if is_leading {
-                    (cluster.text_range().end, Affinity::Upstream)
-                } else {
-                    (cluster.text_range().start, Affinity::Downstream)
-                }
-            } else {
-                // We never want to position the cursor _after_ a hard
-                // line since that cursor appears visually at the start
-                // of the next line
-                if is_leading || cluster.is_line_break() == Some(BreakReason::Explicit) {
-                    (cluster.text_range().start, Affinity::Downstream)
-                } else {
-                    (cluster.text_range().end, Affinity::Upstream)
-                }
-            }
+            position_at_cluster(&cluster, side, x)
         } else {
             (layout.data.text_len, Affinity::Downstream)
         };
@@ -283,27 +265,32 @@ impl Cursor {
         if let Some((line, end)) = line_edge_caret(*self, layout) {
             return line_rect(&line, line_edge_x(&line, end), width);
         }
+        // RINCH (rinch #3870): the cursor is on the line of the text it belongs to, whichever
+        // items stand at the ends of the lines: after a hard break that is the line below it.
+        let before = self.upstream_cluster(layout);
+        let below_break = before.as_ref().is_some_and(Cluster::is_hard_line_break);
+        let up = before.filter(|_| self.affinity == Affinity::Upstream);
+        match self.downstream_cluster(layout) {
+            Some(down) if below_break && up.is_some() => {
+                return cursor_rect(&down, down.is_rtl(), width);
+            }
+            None if below_break && let Some(last) = layout.get(layout.len().saturating_sub(1)) => {
+                return line_rect(&last, line_edge_x(&last, false), width);
+            }
+            _ => {}
+        }
         match self.visual_clusters(layout) {
             [Some(left), Some(right)] => {
-                if left.is_end_of_line() {
-                    if left.is_soft_line_break() {
-                        let (cluster, at_end) = if left.is_rtl()
-                            && self.affinity == Affinity::Downstream
-                            || !left.is_rtl() && self.affinity == Affinity::Upstream
-                        {
-                            (left, true)
-                        } else {
-                            (right, false)
-                        };
-                        cursor_rect(&cluster, at_end, width)
-                    } else {
-                        cursor_rect(&right, false, width)
-                    }
-                } else {
-                    cursor_rect(&left, true, width)
+                if left.path().line_index() == right.path().line_index() {
+                    return cursor_rect(&left, true, width);
                 }
+                let (own, trailing) = match (up, self.downstream_cluster(layout)) {
+                    (Some(up), _) => (up, true),
+                    (None, Some(down)) => (down, false),
+                    (None, None) => (left, true),
+                };
+                cursor_rect(&own, trailing != own.is_rtl(), width)
             }
-            [Some(left), None] if left.is_hard_line_break() => last_line_cursor_rect(layout, width),
             [Some(left), _] => cursor_rect(&left, true, width),
             [_, Some(right)] => cursor_rect(&right, false, width),
             _ => last_line_cursor_rect(layout, width),
@@ -474,28 +461,62 @@ pub(crate) fn line_edge_caret<'a, B: Brush>(
     None
 }
 
-/// RINCH (rinch #2950): a point on the outer half of the cluster at either visual end of its line
-/// (or past it), where the cluster's bidi level is not the paragraph's, is the line's logical start
-/// or end — the position [`line_edge_caret`] draws at that edge — as in Blink: left of `abc` in a
-/// right-to-left paragraph is after the `c`, and on the `c`'s right half is before the `a`.
-pub fn line_edge_hit<B: Brush>(
+/// RINCH (rinch #2950, #3870): the position a point at `x` on `side` of `cluster` selects, where
+/// `cluster` is the one of its line under or nearest the point: the cluster's start or end, by its
+/// own direction, but
+///
+/// - never after a hard break, which is on the next line;
+/// - on the outer half of the cluster at either visual end of the line's text (or past it), where
+///   its bidi level is not the paragraph's, the line's logical start or end, which is drawn at that
+///   edge, as in Blink: left of `abc` in a right-to-left paragraph is after the `c`, and on the
+///   `c`'s right half is before the `a`. Where edges of inline elements ([`crate::InlineEdges`])
+///   stand between the text and the line's edge, only from half way across them.
+pub fn position_at_cluster<B: Brush>(
     cluster: &Cluster<'_, B>,
     side: ClusterSide,
+    x: f32,
+) -> (usize, Affinity) {
+    let range = cluster.text_range();
+    let is_left = side == ClusterSide::Left;
+    if let Some(at) = line_edge_hit(cluster, is_left, x) {
+        at
+    } else if cluster.is_hard_line_break()
+        || is_left != cluster.is_rtl()
+        || !cluster.is_rtl() && cluster.is_line_break() == Some(BreakReason::Explicit)
+    {
+        (range.start, Affinity::Downstream)
+    } else {
+        (range.end, Affinity::Upstream)
+    }
+}
+
+fn line_edge_hit<B: Brush>(
+    cluster: &Cluster<'_, B>,
+    is_left: bool,
+    x: f32,
 ) -> Option<(usize, Affinity)> {
     let line = cluster.line();
-    if cluster.run().bidi_level() == line.base_level() {
+    if cluster.run().bidi_level() == line.base_level() || !cluster.is_outermost(!is_left) {
         return None;
     }
-    let left_edge = match side {
-        ClusterSide::Left if cluster.is_start_of_line() => true,
-        ClusterSide::Right if cluster.is_end_of_line() => false,
-        _ => return None,
-    };
     // The left edge is the line's start in a left-to-right paragraph, its end in a right-to-left one.
-    Some(if left_edge != line.is_rtl() {
-        (line.text_range().start, Affinity::Downstream)
+    let is_end = is_left == line.is_rtl();
+    let touches_edge = if is_left {
+        cluster.is_start_of_line()
     } else {
+        cluster.is_end_of_line()
+    };
+    if !touches_edge {
+        let text = cluster.visual_offset()? + if is_left { 0. } else { cluster.advance() };
+        let middle = (text + line_edge_x(&line, is_end)) * 0.5;
+        if is_left && x > middle + 0.01 || !is_left && x < middle - 0.01 {
+            return None;
+        }
+    }
+    Some(if is_end {
         (line_content_end(&line), Affinity::Upstream)
+    } else {
+        (line.text_range().start, Affinity::Downstream)
     })
 }
 

@@ -60,6 +60,26 @@ impl<'a, B: Brush> Line<'a, B> {
     }
 
     /// Returns the line item at the specified index.
+    /// RINCH (rinch #3870): whether the line's item `index` is the edge of an inline element.
+    pub(crate) fn is_edge_item(&self, index: usize) -> bool {
+        let data = &self.layout.data;
+        let item = &data.line_items[self.data.item_range.start + index];
+        item.kind == LayoutItemKind::InlineBox
+            && data
+                .inline_edges
+                .as_deref()
+                .is_some_and(|edges| edges.is_edge(item.index))
+    }
+
+    /// RINCH (rinch #3870): the index of the line's last item but for the edges of inline elements
+    /// after it.
+    pub(crate) fn text_end_item(&self) -> usize {
+        (0..self.len())
+            .rev()
+            .find(|&i| !self.is_edge_item(i))
+            .unwrap_or(0)
+    }
+
     pub(crate) fn item(&self, index: usize) -> Option<LineItem<'a, B>> {
         let original_index = index;
         let index = self.data.item_range.start + index;

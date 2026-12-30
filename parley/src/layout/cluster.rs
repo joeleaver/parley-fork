@@ -93,7 +93,8 @@ impl<'a, B: Brush> Cluster<'a, B> {
         if let Some((index, line)) = layout.line_for_offset(y) {
             line_index = index;
             let mut offset = line.metrics().offset + line.metrics().inline_min_coord;
-            let last_run_index = line.len().saturating_sub(1);
+            // RINCH (rinch #3870): the edges of inline elements after the text are no end of it.
+            let last_run_index = line.text_end_item();
             for item in line.items_nonpositioned() {
                 match item {
                     LineItem::Run(run) => {
@@ -306,6 +307,24 @@ impl<'a, B: Brush> Cluster<'a, B> {
     pub fn is_end_of_line(&self) -> bool {
         self.line().len().saturating_sub(1) == self.run.index as usize
             && self.is_line_right_end_of_run()
+    }
+
+    /// RINCH (rinch #3870): whether nothing but edges of inline elements and the hard break stands
+    /// between the cluster and the right (or left) end of its line.
+    pub(crate) fn is_outermost(&self, right: bool) -> bool {
+        let line = self.line();
+        let index = self.run.index as usize;
+        let is_break = |i| {
+            line.item(i)
+                .and_then(LineItem::run)
+                .is_some_and(|run| run.clusters().all(|c| c.is_hard_line_break()))
+        };
+        let (at_end, mut beyond) = if right {
+            (self.is_line_right_end_of_run(), index + 1..line.len())
+        } else {
+            (self.is_line_left_end_of_run(), 0..index)
+        };
+        at_end && beyond.all(|i| line.is_edge_item(i) || is_break(i))
     }
 
     /// If the cluster as at the end of the line, returns the reason
