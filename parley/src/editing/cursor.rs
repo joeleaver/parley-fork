@@ -289,19 +289,26 @@ impl Cursor {
             return Some(CaretAnchor::LineEdge(line, end));
         }
         let before = self.upstream_cluster(layout);
-        let below_break = before.as_ref().is_some_and(Cluster::is_hard_line_break);
-        let up = before.filter(|_| self.affinity == Affinity::Upstream);
         let down = self.downstream_cluster(layout);
-        match &down {
-            Some(down) if below_break && up.is_some() => {
-                return Some(CaretAnchor::Cluster(*down, down.is_rtl()));
+        if let Some(hard_break) = before.filter(Cluster::is_hard_line_break) {
+            match &down {
+                Some(down) if self.affinity == Affinity::Upstream => {
+                    return Some(CaretAnchor::Cluster(*down, down.is_rtl()));
+                }
+                Some(_) => {}
+                None => {
+                    let last = layout.get(layout.len().checked_sub(1)?)?;
+                    // A break that starts no line, as a paragraph's last `<br>`, has the caret
+                    // before it.
+                    return Some(if hard_break.path().line_index() == last.index as usize {
+                        CaretAnchor::Cluster(hard_break, hard_break.is_rtl())
+                    } else {
+                        CaretAnchor::LineEdge(last, false)
+                    });
+                }
             }
-            None if below_break => {
-                let last = layout.get(layout.len().checked_sub(1)?)?;
-                return Some(CaretAnchor::LineEdge(last, false));
-            }
-            _ => {}
         }
+        let up = before.filter(|_| self.affinity == Affinity::Upstream);
         let (cluster, right) = match self.visual_clusters(layout) {
             [Some(left), Some(right)] => {
                 if left.path().line_index() == right.path().line_index() {
@@ -452,10 +459,14 @@ pub(crate) fn line_content_end<B: Brush>(line: &Line<'_, B>) -> usize {
 /// where the line's content begins or ends, excluding whitespace that hangs.
 pub(crate) fn line_edge_x<B: Brush>(line: &Line<'_, B>, end: bool) -> f32 {
     let m = line.metrics();
+    // The line's advance is that before it is justified.
+    let justified = line.data.justification.amount_per_opportunity
+        * line.data.num_justification_opportunities as f32;
+    let advance = m.advance + justified;
     match (line.is_rtl(), end) {
         (false, false) => m.offset,
-        (false, true) => m.offset + m.advance - m.hanging_advance,
-        (true, false) => m.offset + m.advance,
+        (false, true) => m.offset + advance - m.hanging_advance,
+        (true, false) => m.offset + advance,
         (true, true) => m.offset + m.hanging_advance,
     }
 }
