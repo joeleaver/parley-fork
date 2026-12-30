@@ -39,8 +39,9 @@ fn inline_box(id: usize, kind: InlineBoxKind, width: f32) -> InlineBox {
 
 /// `markup` laid out, each line in visual order. In the markup `[a` and `a]` are the left and
 /// right edges of element `a`, the first of the two starting it, `(a` and `a)` its start and end
-/// where it has no edge, `#` an atomic inline and `~` a float. A line reads the same way, without
-/// the edgeless ends, floats and bidi controls, `_` for a space and `|` between lines.
+/// where it has no edge, `#` an atomic inline, `~` a float and `^`
+/// an empty element with no edges. A line reads the same way, without
+/// the edgeless ends, floats, empty elements and bidi controls, `_` for a space and `|` between lines.
 fn lines(base: BaseDirection, keeps_trailing_spaces: bool, markup: &str) -> String {
     let (layout, names, text) = build(base, keeps_trailing_spaces, markup);
     let mut out = String::new();
@@ -121,9 +122,10 @@ fn build(
             _ => None,
         };
         let Some((edge, left, name)) = end else {
-            if matches!(c, '#' | '~') {
+            if matches!(c, '#' | '~' | '^') {
                 let (kind, name) = match c {
                     '#' => (InlineBoxKind::InFlow, "#"),
+                    '^' => (InlineBoxKind::Strut, ""),
                     _ => (InlineBoxKind::OutOfFlow, ""),
                 };
                 builder.push_inline_box(inline_box(names.len(), kind, 10.));
@@ -305,4 +307,19 @@ fn an_edges_level_says_which_way_the_line_runs_there() {
     // The mirror: Latin in a right-to-left paragraph.
     assert_eq!(rtl(Rtl, "αβγ [AabA] cd"), [true, false]);
     assert_eq!(rtl(Rtl, "ab [AcdA]"), [false, true]);
+}
+
+#[test]
+fn an_empty_element_with_no_edges_is_held_at_the_level_of_what_follows_it() {
+    check(&[
+        (Rtl, "xαβγ[A^A]ab", "[AA]abγβαx"),
+        (Rtl, "x[AαβγA]y", "y[AγβαA]x"),
+        (Rtl, "x[Aαβγ^A]y", "[AyγβαA]x"),
+        (Rtl, "x[A^αβγA]y", "y[AγβαA]x"),
+        (Rtl, "[Aαβγ^A]ab", "[AabγβαA]"),
+        (Ltr, "xαβγ[A^A]ab", "xγβα[AA]ab"),
+        (Ltr, "αβγ[Aab^A]δεζ", "γβα[AabζεδA]"),
+        (Ltr, "αβγ[A^abA]δεζ", "γβα[AabA]ζεδ"),
+        (Ltr, "ab[Aαβγ^A]", "ab[AγβαA]"),
+    ]);
 }

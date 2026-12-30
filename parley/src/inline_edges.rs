@@ -23,7 +23,8 @@ use crate::{InlineBoxKind, LayoutContext};
 /// left edge is left of the leftmost thing the element holds there and its right edge right of the
 /// rightmost, whatever their levels, and an inner element's edges are inside its parent's. An
 /// element that holds nothing on a line has its two edges side by side, at the level of what
-/// follows it on the line, or at the paragraph's where nothing but white space does. Chrome 159
+/// follows it on the line, or at the paragraph's where nothing but white space does. So has an
+/// empty element with no edges (a [`Strut`](InlineBoxKind::Strut) box) inside another. Chrome 159
 /// draws them so.
 ///
 /// The bidi level of an edge ([`PositionedInlineBox::bidi_level`]) says which way the line runs
@@ -163,6 +164,9 @@ enum Holds {
     Content,
     /// White space at the line's end.
     TrailingSpaces,
+    /// An empty element with no edges (a `Strut` box): held by the elements around it, and like
+    /// one with edges at the level of the content after it.
+    Strut,
     /// A box that takes no room.
     Nothing,
 }
@@ -239,7 +243,7 @@ pub(crate) fn reorder_with_edges<B: Brush>(
         .map(|(i, item)| item_holds(data, item, i >= rest_trailing))
         .collect();
     let counts = |i: usize, e: &InlineEdges| match holds[i] {
-        Holds::Content => true,
+        Holds::Content | Holds::Strut => true,
         Holds::TrailingSpaces => e.keeps_trailing_spaces,
         Holds::Nothing => false,
     };
@@ -269,7 +273,7 @@ pub(crate) fn reorder_with_edges<B: Brush>(
         }
     }
 
-    // The units in logical order, each empty element's with the level of the content after it.
+    // The units in logical order, each empty element with the level of the content after it.
     let mut units: Vec<Unit> = Vec::with_capacity(rest.len() + empties.len());
     let mut unit_of: Vec<usize> = Vec::with_capacity(rest.len());
     let mut empty_units: Vec<usize> = Vec::with_capacity(empties.len());
@@ -294,8 +298,11 @@ pub(crate) fn reorder_with_edges<B: Brush>(
     let mut next = base;
     for unit in units.iter_mut().rev() {
         match unit.kind {
-            UnitKind::Item(i) if holds[i] != Holds::Nothing => next = unit.level,
-            UnitKind::Item(_) => {}
+            UnitKind::Item(i) => match holds[i] {
+                Holds::Content | Holds::TrailingSpaces => next = unit.level,
+                Holds::Strut => unit.level = next,
+                Holds::Nothing => {}
+            },
             UnitKind::Empty(_) => unit.level = next,
         }
     }
@@ -424,6 +431,7 @@ fn item_holds<B: Brush>(data: &LayoutData<B>, item: &LineItemData, trailing: boo
     match item.kind {
         LayoutItemKind::InlineBox => match data.inline_boxes[item.index].inline_box.kind {
             InlineBoxKind::InFlow => Holds::Content,
+            InlineBoxKind::Strut => Holds::Strut,
             _ => Holds::Nothing,
         },
         LayoutItemKind::TextRun if trailing => {
