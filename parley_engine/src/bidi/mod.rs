@@ -138,13 +138,17 @@ impl BidiResolver {
                         break;
                     }
                 }
-            } else if is_removed_by_x9(t) {
-                if i == 0 {
-                    self.levels[i] = self.base_level;
-                } else {
-                    self.levels[i] = self.levels[i - 1];
-                }
-                //self.levels[i] = 0xFF;
+            }
+        }
+        // RINCH (rinch #3983): a character removed by X9 has the level of what is after it, as ICU
+        // gives it, not of what is before it: `ab x<RLE>c<PDF> d` in a right-to-left paragraph has
+        // the PDF left of `ab`, with the space, and not beside the `c`.
+        let mut next = self.base_level;
+        for i in (0..len).rev() {
+            if is_removed_by_x9(self.initial_types[i]) {
+                self.levels[i] = next;
+            } else {
+                next = self.levels[i];
             }
         }
         for i in (0..len).rev() {

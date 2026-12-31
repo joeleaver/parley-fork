@@ -232,6 +232,9 @@ fn an_edge_is_no_character_to_the_bidi_algorithm() {
             "ηζ_[Aεδ_ab!A]_γβα",
         ),
         (Ltr, "ab \u{202e}[Acd[BefB]A]\u{202c}", "ab_[A[BfeB]dcA]"),
+        // The control that ends an embedding is with what follows it (rinch #3983).
+        (Rtl, "ab [Ax\u{202b}c\u{202c}A] d", "d_[Aab_xcA]"),
+        (Rtl, "ab [A\u{202b}c\u{202c}xA] d", "[AcxA]_d_ab"),
     ]);
 }
 
