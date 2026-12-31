@@ -567,6 +567,14 @@ fn test_bidi_bracket_pairs() {
         .expect_bidi_embed_level_list(&[1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 1, 1, 1, 2, 2]);
 }
 
+/// RINCH (rinch #3983): the character that ends an embedding has the level of what is after it.
+#[test]
+fn test_bidi_embedding_end_level() {
+    // Right to left: the space after the embedding, and with it the PDF, is at the paragraph's.
+    verify_analysis("\u{5d0} ab x\u{202b}c\u{202c} d", |_| {})
+        .expect_bidi_embed_level_list(&[1, 1, 2, 2, 2, 2, 2, 4, 1, 1, 2]);
+}
+
 #[test]
 fn test_multi_byte_chars_alternating_break_all() {
     verify_analysis("€你€你AA", |builder| {
