@@ -140,26 +140,16 @@ impl BidiResolver {
                 }
             }
         }
-        // RINCH (rinch #3983): a character removed by X9 has the level of what is before it, but
-        // one that ends an embedding (PDF) is outside it and has the level of what is after it, as
-        // ICU gives it: `ab x<RLE>c<PDF> d` in a right-to-left paragraph has the PDF left of `ab`,
-        // with the space, and not beside the `c`.
+        // RINCH (rinch #3983): a character removed by X9 has the level of what is after it, as ICU
+        // gives it, not of what is before it: `ab x<RLE>c<PDF> d` in a right-to-left paragraph has
+        // the PDF left of `ab`, with the space, and not beside the `c`.
         let mut next = self.base_level;
         for i in (0..len).rev() {
-            let t = self.initial_types[i];
-            if t == BidiClass::PopDirectionalFormat {
+            if is_removed_by_x9(self.initial_types[i]) {
                 self.levels[i] = next;
-            } else if !is_removed_by_x9(t) {
+            } else {
                 next = self.levels[i];
             }
-        }
-        let mut previous = self.base_level;
-        for i in 0..len {
-            let t = self.initial_types[i];
-            if is_removed_by_x9(t) && t != BidiClass::PopDirectionalFormat {
-                self.levels[i] = previous;
-            }
-            previous = self.levels[i];
         }
         for i in (0..len).rev() {
             let t = self.initial_types[i];
